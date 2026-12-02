@@ -1,10 +1,10 @@
 # Otto Box - p5 Phone
 
-A phone augmented-reality sketch. Point the rear camera at a tabletop, show it a green object, and an Otto anchors itself above the object. The creature is drawn with the `Otto1.gif` sprite, and a join button connects several phones to the same shared room.
+A phone augmented-reality sketch. Point the rear camera at a tabletop, show it a centred ArUco marker, and an Otto anchors itself over the play area. The creature is drawn with the `Otto1.gif` sprite, and a join button connects several phones to the same shared room.
 
 It is the same setup you have used in the p5 web editor:
 
-- `index.html` links p5.js 2.x and p5-phone.
+- `index.html` links p5.js 2.x, p5-phone and `js-aruco2`.
 - `sketch.js` is your sketch.
 
 It also includes two extras. `.github/workflows/static.yml` tells GitHub to publish your sketch as a web page every time you push. `.agents/skills` teaches coding agents about p5.js 2.x and p5-phone (see the end of this page).
@@ -29,17 +29,17 @@ https://YOUR-USERNAME.github.io/YOUR-REPO-NAME/
 
 ## What is in the sketch
 
-**Otto Box** opens the rear camera and looks for the taped green square in the frame:
+**Otto Box** opens the rear camera and looks for a centred ArUco marker:
 
-- Each frame is downsampled to a 160 × 90 buffer. Pixels where green clearly dominates red and blue are marked, and a flood fill finds the biggest connected blob. Wood, skin, white paper and grey tabletops fall out; a green object does not.
-- The blob's centre and apparent size are smoothed, then mapped back into camera screen space. The Otto's size follows the marker's screen size, so walking closer to the object makes the creature grow, like a real object at that distance.
+- Each scan is downsampled to 480 × 270 and passed to `js-aruco2` using the `ARUCO_MIP_36h12` dictionary. Marker IDs 0–9 are accepted.
+- The marker's four detected corners fix the play area's centre, scale and orientation. The play area is a larger square centred on the marker, spanning **MARKER SPAN** marker widths across (default 10, adjustable in dev mode).
+- The marker's perspective is smoothed and mapped onto the field homography. Food, other Ottos and every movement in the rules are measured in field units, so behaviour stays physical when the phone moves closer or further away.
 - The Otto is drawn from the animated `Otto1.gif` sprite, cropped to the creature and scaled by its **Size** stat.
-- The green marker is also the **origin of a tabletop field**. The marker is four field units across, so one unit is about a quarter of its width. Food, other Ottos and every movement in the rules are measured in those units, which means the behaviour stays physical when the phone moves closer or further away.
 - Every quarter second the Otto picks the nearest thing inside its **Sight**: food it can eat, or another player's Otto. It then wanders, eats, flees or hunts. Its position is broadcast to the room, so each phone sees the other players' creatures in the same field.
 - A **JOIN SHARED SPACE** button appears in the HUD. Tapping it connects this phone to the class room (`a1-orbit`) on the p5-phone Share server; the HUD then shows how many phones are online. Playing solo stays available if you never join.
-- The **TUNE** button opens a panel with one slider per stat and a FIELD toggle that draws the sight radius and the field grid. It is meant for balancing during the demo.
+- The **DEV** button opens the tuning controls: simulation speed, daily food per colony, marker span, pause-all and lobby reset.
 
-The **green object** can be anything clearly green — a sticky note, a bottle cap, a LEGO brick, a piece of tape, a plant leaf. Point the camera so it sits inside the viewfinder, and keep the phone reasonably steady while the Otto locks on.
+The **centre marker** is a printed `ARUCO_MIP_36h12` marker with an ID from 0–9. Place it in the middle of the play area, point the camera so it is visible, and keep the phone reasonably steady while the field locks on. The marker-oriented square can extend well beyond it; use the dev **MARKER SPAN** slider to set how much the play area bleeds out.
 
 ## How the stats behave
 
@@ -63,11 +63,10 @@ Food lives in the shared room, so every phone sees the same pieces. Any phone to
 
 ## Tips for a good demo
 
-- Use a green object that is clearly more saturated than everything else on the table.
-- Avoid pointing at a window or a strongly green wall; the largest blob rule will pick it up.
-- A steady hand helps while the lock settles. After that the Otto follows the marker smoothly.
-- On a laptop the same page works with the built-in webcam, so you can test the detection before opening it on a phone.
-- Open TUNE and raise Sight or Aggression if you want the Otto to react faster and more dramatically on stage.
+- Print the ArUco marker large enough to stay legible at the camera distance, and keep all four of its edges in view without glare.
+- A steady hand helps while the lock settles. After that the field follows the marker smoothly.
+- On a laptop the same page works with the built-in webcam, so you can test marker detection before opening it on a phone.
+- Open dev mode and adjust **MARKER SPAN** if the play area feels too small or too large around the printed marker.
 
 ## Skills for your coding agent
 

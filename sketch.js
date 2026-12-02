@@ -1,13 +1,12 @@
 // Otto Box
-// An AR window into a floor/tabletop world. Point the rear camera at a square
-// made of green tape: its four corners define the play area in perspective.
-// Food and other players' Ottos live inside that taped square, and this Otto
-// wanders, eats, flees or hunts according to its six stats.
+// An AR window into a floor/tabletop world. Point the rear camera at a centred
+// ArUco marker: the marker fixes the play area's centre, scale and orientation.
+// Food and other players' Ottos live inside that square, and this Otto wanders,
+// eats, flees or hunts according to its six stats.
 
-const SCAN_W = 240;
-const SCAN_H = 135;
-const SCAN_EVERY = 2;
-const MIN_BLOB = 0.0025; // smallest green blob, as a fraction of the scan frame
+const SCAN_W = 480;
+const SCAN_H = 270;
+const SCAN_EVERY = 4;
 
 const SHARE_HOST = 'https://p5-phone-share.npuckett.workers.dev';
 const SHARE_ROOM = 'a1-orbit';
@@ -16,15 +15,19 @@ const SHARE_APP = 'my-project';
 // Transparent bounds around the creature inside the 360 × 360 GIF.
 const OTTO_CROP = { x: 109, y: 135, w: 135, h: 149 };
 
-// The whole play area is the green tape square. Its four detected corners map
-// the unit square onto the floor in perspective, so every phone shares the
-// same taped boundary. Sight, speed and food distances use these field units.
-// The default is 36; dev mode can widen the virtual world up to 120 units.
-const FIELD_DEFAULT_UNITS = 36;
-const FIELD_MIN_UNITS = 18;
-const FIELD_MAX_UNITS = 120;
-let FIELD_UNITS_ACROSS = FIELD_DEFAULT_UNITS;
-let FIELD_HALF = FIELD_UNITS_ACROSS / 2;
+// The marker sits at the centre of the play area. The field square bleeds out
+// from it by this many marker widths across. Raise it for a larger physical
+// play area, lower it for a tighter one.
+const ARUCO_FIELD_SPAN_DEFAULT = 10;
+const ARUCO_FIELD_SPAN_MIN = 2;
+const ARUCO_FIELD_SPAN_MAX = 40;
+let ARUCO_FIELD_SPAN = ARUCO_FIELD_SPAN_DEFAULT;
+
+// The play area is the square around the marker. Its four detected corners map
+// the unit square onto the floor in perspective, so every phone shares the same
+// boundary. Sight, speed and food distances use these field units.
+const FIELD_UNITS_ACROSS = 36;
+const FIELD_HALF = FIELD_UNITS_ACROSS / 2;
 const OTTO_UNITS_TALL = 3.2;
 const OTTO_SPACING = 1.5; // minimum centre distance per unit of combined Size
 const OTTO_COLLISION_SPACING = 0.9; // gentler per-frame spacing so food can be shared
@@ -99,9 +102,7 @@ const STAT_ROWS = STAT_KEYS.map((key) => ({ key, ...STAT_DEFS[key] }));
 
 let cam;
 let scan;
-let mask;
-let visited;
-let stack;
+let arucoDetector = null;
 
 let marker;
 let ottos = [];
@@ -139,7 +140,6 @@ let foodMinusHit = null;
 let foodPlusHit = null;
 let fieldSliderHit = null;
 let fieldSliderDrag = false;
-let fieldReseedPending = false;
 let pauseAllHit = null;
 let resetLobbyHit = null;
 let resetLobbyArmedUntil = 0;
@@ -242,7 +242,7 @@ async function setup() {
     shared: {
       food: {},
       timeScale: 1,
-      fieldUnits: FIELD_UNITS_ACROSS,
+      arucoFieldSpan: ARUCO_FIELD_SPAN,
       foodPerColony: FOOD_PER_COLONY,
       lobbyResetId: 0,
     },
@@ -256,11 +256,13 @@ async function setup() {
 
   scan = createGraphics(SCAN_W, SCAN_H);
   scan.pixelDensity(1);
-  scan.noSmooth();
 
-  mask = new Uint8Array(SCAN_W * SCAN_H);
-  visited = new Uint8Array(SCAN_W * SCAN_H);
-  stack = new Int32Array(SCAN_W * SCAN_H);
+  try {
+    arucoDetector = new AR.Detector({ dictionaryName: 'ARUCO_MIP_36h12' });
+  } catch (e) {
+    arucoDetector = null;
+    console.warn('Could not start the ArUco detector', e);
+  }
 
   ottoAssets = [];
   for (const name of ['Otto1.gif', 'Otto2.gif', 'Otto3.gif']) {
@@ -314,14 +316,18 @@ function shareReady() {
   if (typeof shared.started !== 'boolean') shared.started = false;
 
   // Dev-mode room settings are shared so one phone changes them for everyone.
-  if (typeof shared.fieldUnits !== 'number') {
-    shared.fieldUnits = FIELD_UNITS_ACROSS;
+  if (typeof shared.arucoFieldSpan !== 'number') {
+    shared.arucoFieldSpan = ARUCO_FIELD_SPAN;
   }
   if (typeof shared.foodPerColony !== 'number') {
     shared.foodPerColony = FOOD_PER_COLONY;
   }
-  shared.fieldUnits = Math.round(
-    constrain(shared.fieldUnits, FIELD_MIN_UNITS, FIELD_MAX_UNITS)
+  shared.arucoFieldSpan = Math.round(
+    constrain(
+      shared.arucoFieldSpan,
+      ARUCO_FIELD_SPAN_MIN,
+      ARUCO_FIELD_SPAN_MAX
+    )
   );
   shared.foodPerColony = Math.round(
     constrain(
@@ -332,7 +338,7 @@ function shareReady() {
   );
   if (typeof shared.lobbyResetId !== 'number') shared.lobbyResetId = 0;
   lastLobbyResetId = shared.lobbyResetId;
-  applyFieldUnits(shared.fieldUnits, { broadcast: false });
+  ARUCO_FIELD_SPAN = shared.arucoFieldSpan;
   FOOD_PER_COLONY = shared.foodPerColony;
 
   // No colony yet: start the local create/place flow. Late joiners also get
@@ -555,7 +561,9 @@ function updateSharedDayClock(dt) {
 function resetTracking() {
   marker = {
     found: false,
+    id: null,
     corners: null,
+    detectedCorners: null,
     center: { x: 0, y: 0 },
     size: 0,
     lastSeenAt: 0,
@@ -564,15 +572,13 @@ function resetTracking() {
   localFood = {};
   localFoodDay = 0;
 
-  FIELD_UNITS_ACROSS = FIELD_DEFAULT_UNITS;
-  FIELD_HALF = FIELD_UNITS_ACROSS / 2;
+  ARUCO_FIELD_SPAN = ARUCO_FIELD_SPAN_DEFAULT;
   FOOD_PER_COLONY = FOOD_PER_COLONY_DEFAULT;
   speedHits = [];
   foodMinusHit = null;
   foodPlusHit = null;
   fieldSliderHit = null;
   fieldSliderDrag = false;
-  fieldReseedPending = false;
   pauseAllHit = null;
   resetLobbyHit = null;
   resetLobbyArmedUntil = 0;
@@ -1120,7 +1126,7 @@ function draw() {
 
   if (++scanTick >= SCAN_EVERY) {
     scanTick = 0;
-    scanForGreen();
+    scanForMarker();
   }
 
   updateField(dt);
@@ -1190,64 +1196,117 @@ function draw() {
 
 // ---------------------------------------------------------------- detection
 
-const MIN_QUAD_AREA = 0.015; // quadrilateral area as a fraction of the scan
-const MAX_QUAD_SIDE_RATIO = 6; // allow a fairly shallow camera angle
-const CORNER_REACQUIRE_MS = 1500;
+// js-aruco2 markers are square and carry their own orientation. The marker at
+// the centre of the play area fixes the field's origin, scale and rotation.
+const ARUCO_MARKER_MIN_ID = 0;
+const ARUCO_MARKER_MAX_ID = 9;
 
-function cross2(o, a, b) {
-  return (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+function applyHomography(m, u, v) {
+  const den = m[6] * u + m[7] * v + m[8];
+  if (Math.abs(den) < 1e-6) return null;
+  return {
+    x: (m[0] * u + m[1] * v + m[2]) / den,
+    y: (m[3] * u + m[4] * v + m[5]) / den,
+  };
 }
 
-function convexHull(points) {
-  if (points.length < 3) return [];
-  const pts = points
-    .slice()
-    .sort((a, b) => (a.x === b.x ? a.y - b.y : a.x - b.x));
-  const lower = [];
-  for (const p of pts) {
-    while (
-      lower.length >= 2 &&
-      cross2(lower[lower.length - 2], lower[lower.length - 1], p) <= 0
-    ) {
-      lower.pop();
-    }
-    lower.push(p);
+function scanForMarker() {
+  if (!arucoDetector) {
+    marker.found = false;
+    return;
   }
-  const upper = [];
-  for (let i = pts.length - 1; i >= 0; i--) {
-    const p = pts[i];
-    while (
-      upper.length >= 2 &&
-      cross2(upper[upper.length - 2], upper[upper.length - 1], p) <= 0
-    ) {
-      upper.pop();
-    }
-    upper.push(p);
+  const video = cam.video || cam.videoElement;
+  if (!video) {
+    marker.found = false;
+    return;
   }
-  lower.pop();
-  upper.pop();
-  return lower.concat(upper);
-}
 
-// Peel the least-important hull vertex until only the four main corners remain.
-function simplifyHullToQuad(hull) {
-  const pts = hull.slice();
-  while (pts.length > 4) {
-    let removeAt = 0;
-    let smallest = Infinity;
-    for (let i = 0; i < pts.length; i++) {
-      const a = pts[(i + pts.length - 1) % pts.length];
-      const b = pts[i];
-      const c = pts[(i + 1) % pts.length];
-      const area = Math.abs(cross2(a, b, c)) * 0.5;
-      if (area < smallest) {
-        smallest = area;
-        removeAt = i;
-      }
-    }
-    pts.splice(removeAt, 1);
+  scan.image(video, 0, 0, SCAN_W, SCAN_H);
+  const imageData = scan.drawingContext.getImageData(0, 0, SCAN_W, SCAN_H);
+
+  let markers = [];
+  try {
+    markers = arucoDetector.detect(imageData) || [];
+  } catch (e) {
+    marker.found = false;
+    return;
   }
-  return pts.length === 4 ? pts : null;
+
+  // Accept only the centre-marker IDs printed for this set. If more than one is
+  // visible, use the largest/closest detection.
+  let best = null;
+  let bestArea = 0;
+  for (const detected of markers) {
+    if (
+      detected.id < ARUCO_MARKER_MIN_ID ||
+      detected.id > ARUCO_MARKER_MAX_ID ||
+      !detected.corners ||
+      detected.corners.length !== 4
+    ) {
+      continue;
+    }
+    const area = quadArea(detected.corners);
+    if (area > bestArea) {
+      bestArea = area;
+      best = detected;
+    }
+  }
+
+  if (!best) {
+    marker.found = false;
+    return;
+  }
+
+  // Convert the detected corners into the camera's on-screen rectangle.
+  const dims = cam.getDimensions();
+  const screenCorners = best.corners.map((p) => ({
+    x: dims.x + ((p.x + 0.5) / SCAN_W) * dims.width,
+    y: dims.y + ((p.y + 0.5) / SCAN_H) * dims.height,
+  }));
+
+  const markerMatrix = quadHomography(screenCorners);
+  if (!markerMatrix) {
+    marker.found = false;
+    return;
+  }
+
+  // The marker's own corner order is top-left, top-right, bottom-right,
+  // bottom-left. The play field is a larger square centred on it.
+  const fieldCorners = [];
+  const span = Math.max(1, ARUCO_FIELD_SPAN);
+  const lo = 0.5 - span / 2;
+  const hi = 0.5 + span / 2;
+  for (const [u, v] of [
+    [lo, lo],
+    [hi, lo],
+    [hi, hi],
+    [lo, hi],
+  ]) {
+    const p = applyHomography(markerMatrix, u, v);
+    if (!p || !isFinite(p.x) || !isFinite(p.y)) {
+      marker.found = false;
+      return;
+    }
+    fieldCorners.push(p);
+  }
+
+  marker.id = best.id;
+  marker.corners = fieldCorners;
+  marker.detectedCorners = screenCorners;
+  marker.center = {
+    x: fieldCorners.reduce((sum, p) => sum + p.x, 0) / 4,
+    y: fieldCorners.reduce((sum, p) => sum + p.y, 0) / 4,
+  };
+  const sideLengths = [];
+  for (let i = 0; i < 4; i++) {
+    const a = fieldCorners[i];
+    const b = fieldCorners[(i + 1) % 4];
+    sideLengths.push(Math.hypot(a.x - b.x, a.y - b.y));
+  }
+  marker.size =
+    sideLengths.reduce((sum, side) => sum + side, 0) / sideLengths.length;
+  marker.lastSeenAt = millis();
+  marker.found = true;
 }
 
 function quadArea(points) {
@@ -1258,242 +1317,6 @@ function quadArea(points) {
     twice += a.x * b.y - b.x * a.y;
   }
   return Math.abs(twice) * 0.5;
-}
-
-function orderQuadClockwise(points) {
-  const cx = points.reduce((sum, p) => sum + p.x, 0) / points.length;
-  const cy = points.reduce((sum, p) => sum + p.y, 0) / points.length;
-  const sorted = points
-    .slice()
-    .sort(
-      (a, b) =>
-        Math.atan2(a.y - cy, a.x - cx) - Math.atan2(b.y - cy, b.x - cx)
-    );
-
-  let start = 0;
-  let best = Infinity;
-  for (let i = 0; i < sorted.length; i++) {
-    const score = sorted[i].x + sorted[i].y;
-    if (score < best) {
-      best = score;
-      start = i;
-    }
-  }
-  return sorted.slice(start).concat(sorted.slice(0, start));
-}
-
-// Keep the same physical corner labelled as corner 0 while the phone moves.
-// A square has no intrinsic orientation, so this preserves continuity only
-// after the first lock.
-function matchCornerOrder(points) {
-  const prev = marker.corners;
-  if (
-    !prev ||
-    prev.length !== 4 ||
-    millis() - marker.lastSeenAt > CORNER_REACQUIRE_MS
-  ) {
-    return points;
-  }
-
-  let bestShift = 0;
-  let bestCost = Infinity;
-  for (let shift = 0; shift < 4; shift++) {
-    let cost = 0;
-    for (let i = 0; i < 4; i++) {
-      const a = points[(i + shift) % 4];
-      const b = prev[i];
-      const dx = a.x - b.x;
-      const dy = a.y - b.y;
-      cost += dx * dx + dy * dy;
-    }
-    if (cost < bestCost) {
-      bestCost = cost;
-      bestShift = shift;
-    }
-  }
-
-  const reacquireDistance = Math.hypot(width, height) * 0.45;
-  if (bestCost / 4 > reacquireDistance * reacquireDistance) {
-    return points;
-  }
-  return points
-    .slice(bestShift)
-    .concat(points.slice(0, bestShift));
-}
-
-function scanForGreen() {
-  const video = cam.video || cam.videoElement;
-  if (!video) return;
-
-  scan.image(video, 0, 0, SCAN_W, SCAN_H);
-  scan.loadPixels();
-  const px = scan.pixels;
-
-  // Mark pixels that are clearly green: green dominates both other channels
-  // and carries a little saturation, so greys, skin, wood and white paper drop out.
-  mask.fill(0);
-  for (let i = 0, p = 0; i < mask.length; i++, p += 4) {
-    const r = px[p];
-    const g = px[p + 1];
-    const b = px[p + 2];
-    if (g < 46) continue;
-    const high = r > b ? r : b;
-    const low = r < b ? r : b;
-    if (g > high * 1.1 && g - low > g * 0.2) mask[i] = 1;
-  }
-
-  // Largest connected green blob wins. Keep its boundary so a taped square
-  // can be reduced to four corners instead of a screen-aligned bounding box.
-  const quad = findTapeQuad();
-  if (!quad) {
-    marker.found = false;
-    return;
-  }
-
-  const sideLengths = [];
-  for (let i = 0; i < 4; i++) {
-    const a = quad[i];
-    const b = quad[(i + 1) % 4];
-    sideLengths.push(Math.hypot(a.x - b.x, a.y - b.y));
-  }
-
-  // Map scan-buffer coordinates back into the camera's on-screen rectangle.
-  const dims = cam.getDimensions();
-  const screenCorners = quad.map((p) => ({
-    x: dims.x + ((p.x + 0.5) / SCAN_W) * dims.width,
-    y: dims.y + ((p.y + 0.5) / SCAN_H) * dims.height,
-  }));
-  marker.corners = matchCornerOrder(orderQuadClockwise(screenCorners));
-  marker.center = {
-    x: marker.corners.reduce((sum, p) => sum + p.x, 0) / 4,
-    y: marker.corners.reduce((sum, p) => sum + p.y, 0) / 4,
-  };
-  marker.size =
-    sideLengths.reduce((sum, side) => sum + side, 0) / sideLengths.length;
-  marker.lastSeenAt = millis();
-  marker.found = true;
-}
-
-function findTapeQuad() {
-  visited.fill(0);
-  let bestArea = 0;
-  let bestBoundary = null;
-  const compBoundary = [];
-
-  for (let y = 0; y < SCAN_H; y++) {
-    for (let x = 0; x < SCAN_W; x++) {
-      const start = y * SCAN_W + x;
-      if (!mask[start] || visited[start]) continue;
-
-      let head = 0;
-      let tail = 0;
-      stack[tail++] = start;
-      visited[start] = 1;
-      compBoundary.length = 0;
-
-      let area = 0;
-      while (head < tail) {
-        const idx = stack[head++];
-        const pxX = idx % SCAN_W;
-        const pxY = (idx - pxX) / SCAN_W;
-
-        area++;
-
-        let edge = false;
-        if (pxX === 0 || !mask[idx - 1]) edge = true;
-        else if (pxX === SCAN_W - 1 || !mask[idx + 1]) edge = true;
-        else if (pxY === 0 || !mask[idx - SCAN_W]) edge = true;
-        else if (pxY === SCAN_H - 1 || !mask[idx + SCAN_W]) edge = true;
-        if (edge) compBoundary.push({ x: pxX, y: pxY });
-
-        if (pxX > 0) {
-          const n = idx - 1;
-          if (mask[n] && !visited[n]) { visited[n] = 1; stack[tail++] = n; }
-        }
-        if (pxX < SCAN_W - 1) {
-          const n = idx + 1;
-          if (mask[n] && !visited[n]) { visited[n] = 1; stack[tail++] = n; }
-        }
-        if (pxY > 0) {
-          const n = idx - SCAN_W;
-          if (mask[n] && !visited[n]) { visited[n] = 1; stack[tail++] = n; }
-        }
-        if (pxY < SCAN_H - 1) {
-          const n = idx + SCAN_W;
-          if (mask[n] && !visited[n]) { visited[n] = 1; stack[tail++] = n; }
-        }
-      }
-
-      if (area > bestArea) {
-        bestArea = area;
-        bestBoundary = compBoundary.slice();
-      }
-    }
-  }
-
-  if (!bestBoundary || bestArea < SCAN_W * SCAN_H * MIN_BLOB) {
-    return null;
-  }
-
-  const hull = convexHull(bestBoundary);
-  if (hull.length < 4) return null;
-
-  const quad = simplifyHullToQuad(hull);
-  if (!quad || quadArea(quad) < SCAN_W * SCAN_H * MIN_QUAD_AREA) {
-    return null;
-  }
-
-  const sideLengths = [];
-  for (let i = 0; i < 4; i++) {
-    const a = quad[i];
-    const b = quad[(i + 1) % 4];
-    sideLengths.push(Math.hypot(a.x - b.x, a.y - b.y));
-  }
-  const shortest = Math.min(...sideLengths);
-  const longest = Math.max(...sideLengths);
-  if (shortest < 4 || longest / shortest > MAX_QUAD_SIDE_RATIO) {
-    return null;
-  }
-
-  // A real taped square has green along all four sides. This rejects a
-  // U-shaped or broken piece of tape whose hull would otherwise invent a side.
-  if (!quadSidesVisible(quad)) return null;
-
-  return quad;
-}
-
-function quadSidesVisible(quad, tolerance = 3) {
-  const samples = 18;
-  for (let side = 0; side < 4; side++) {
-    const a = quad[side];
-    const b = quad[(side + 1) % 4];
-    let covered = 0;
-    for (let i = 1; i < samples; i++) {
-      const t = i / samples;
-      const sx = Math.round(a.x + (b.x - a.x) * t);
-      const sy = Math.round(a.y + (b.y - a.y) * t);
-      let hit = false;
-      for (let dy = -tolerance; dy <= tolerance && !hit; dy++) {
-        for (let dx = -tolerance; dx <= tolerance; dx++) {
-          const x = sx + dx;
-          const y = sy + dy;
-          if (
-            x >= 0 &&
-            x < SCAN_W &&
-            y >= 0 &&
-            y < SCAN_H &&
-            mask[y * SCAN_W + x]
-          ) {
-            hit = true;
-            break;
-          }
-        }
-      }
-      if (hit) covered++;
-    }
-    if (covered < Math.ceil((samples - 1) * 0.75)) return false;
-  }
-  return true;
 }
 
 // -------------------------------------------------------------------- field
@@ -1587,7 +1410,7 @@ function updateField(dt) {
   }
 
   if (!field.ok) {
-    // First lock: snap straight to the tape instead of sliding in.
+    // First lock: snap straight to the marker field instead of sliding in.
     field.corners = marker.corners.map((p) => ({ x: p.x, y: p.y }));
   } else {
     const k = 1 - Math.exp(-dt / 0.1);
@@ -1665,42 +1488,32 @@ function clampOttoToField(o) {
   o.pos.y = p.y;
 }
 
-function setFieldUnitsFromSlider(sx) {
+function setArucoFieldSpanFromSlider(sx) {
   if (!fieldSliderHit) return;
   const t = constrain(
     (sx - fieldSliderHit.trackX) / fieldSliderHit.trackW,
     0,
     1
   );
-  const units = Math.round(
-    FIELD_MIN_UNITS + t * (FIELD_MAX_UNITS - FIELD_MIN_UNITS)
+  const span = Math.round(
+    ARUCO_FIELD_SPAN_MIN +
+      t * (ARUCO_FIELD_SPAN_MAX - ARUCO_FIELD_SPAN_MIN)
   );
-  if (applyFieldUnits(units, { broadcast: true })) {
-    fieldReseedPending = true;
-  }
+  setArucoFieldSpan(span, { broadcast: true });
 }
 
 function fieldHalf() {
   return FIELD_HALF;
 }
 
-function applyFieldUnits(value, opts = {}) {
+function setArucoFieldSpan(value, opts = {}) {
   const next = Math.round(
-    constrain(value, FIELD_MIN_UNITS, FIELD_MAX_UNITS)
+    constrain(value, ARUCO_FIELD_SPAN_MIN, ARUCO_FIELD_SPAN_MAX)
   );
-  if (next === FIELD_UNITS_ACROSS) return false;
-
-  FIELD_UNITS_ACROSS = next;
-  FIELD_HALF = next / 2;
-
-  // Keep every local Otto inside the new square. Remote phones clamp their
-  // own Ottos when they apply the same shared value.
-  for (const o of ottos) clampOttoToField(o);
-
+  ARUCO_FIELD_SPAN = next;
   if (opts.broadcast && shareConnected) {
-    shared.fieldUnits = next;
+    shared.arucoFieldSpan = next;
   }
-  return true;
 }
 
 function enterField() {
@@ -1747,7 +1560,7 @@ function updateBehaviour(dt, sync = true) {
 
     moveOtto(o, dt);
 
-    // Keep the Otto inside the taped square.
+    // Keep the Otto inside the field.
     clampOttoToField(o);
     receiveIncomingAttack(o);
   }
@@ -2125,7 +1938,7 @@ function updateChase(o, dt) {
   }
 }
 
-// Pick an escape direction that still has room inside the taped square. If the
+// Pick an escape direction that still has room inside the field. If the
 // direct route away from the threat points into a wall or corner, rotate it
 // along the wall instead of pressing the Otto into the boundary.
 function chooseFleeDirection(o, awayX, awayY) {
@@ -3395,11 +3208,11 @@ function drawPlacementPrompt() {
     ? 'TAP TO START THE CAMERA'
     : field.ok && fieldLock > 0.05
     ? windowOpen
-      ? 'TAP INSIDE THE TAPE TO PLACE YOUR OTTO'
+      ? 'TAP INSIDE THE FIELD TO PLACE YOUR OTTO'
       : canQueue
       ? 'TAP TO QUEUE PLACEMENT FOR NEXT PAUSE'
       : 'WAITING FOR PAUSE TO PLACE'
-    : 'SHOW THE GREEN TAPE SQUARE TO PLACE YOUR OTTO';
+    : 'SHOW THE CENTER ARUCO MARKER TO PLACE YOUR OTTO';
   textAlign(CENTER, CENTER);
   textSize(s * 0.8);
   const w = textWidth(msg) + 36;
@@ -4641,11 +4454,14 @@ function toggleForcePauseAll() {
 function updateSharedDevState() {
   if (!shareConnected) return;
 
-  if (
-    typeof shared.fieldUnits === 'number' &&
-    Math.round(shared.fieldUnits) !== FIELD_UNITS_ACROSS
-  ) {
-    applyFieldUnits(shared.fieldUnits, { broadcast: false });
+  if (typeof shared.arucoFieldSpan === 'number') {
+    ARUCO_FIELD_SPAN = Math.round(
+      constrain(
+        shared.arucoFieldSpan,
+        ARUCO_FIELD_SPAN_MIN,
+        ARUCO_FIELD_SPAN_MAX
+      )
+    );
   }
 
   if (typeof shared.foodPerColony === 'number') {
@@ -4713,7 +4529,6 @@ function applyLobbyReset() {
   placementRevealUntil = 0;
   resetLobbyArmedUntil = 0;
   fieldSliderDrag = false;
-  fieldReseedPending = false;
 
   // Reset allocation, placement and examine state in one place.
   resetAllocation();
@@ -4950,12 +4765,14 @@ function drawHud() {
     textSize(s * 0.72);
     text('+', fx + chipH / 2, y + chipH / 2 + 1);
 
-    // Field-size slider.
+    // Marker-span slider: how many marker widths the play area spans.
     y += chipH + 8;
     textAlign(LEFT, CENTER);
     textSize(s * 0.55);
     fill(170, 215, 235, 190);
-    const fieldLabel = `FIELD SIZE ${FIELD_UNITS_ACROSS}`;
+    const markerSuffix =
+      marker.found && marker.id != null ? ` · ID ${marker.id}` : '';
+    const fieldLabel = `MARKER SPAN ${ARUCO_FIELD_SPAN}${markerSuffix}`;
     text(fieldLabel, 18, y + chipH / 2);
     textSize(s * 0.55);
     const fieldLabelW = textWidth(fieldLabel);
@@ -4975,8 +4792,8 @@ function drawHud() {
     fill(255, 255, 255, 28);
     rect(trackX, trackY - 2, trackW, 4, 2);
     const t = constrain(
-      (FIELD_UNITS_ACROSS - FIELD_MIN_UNITS) /
-        (FIELD_MAX_UNITS - FIELD_MIN_UNITS),
+      (ARUCO_FIELD_SPAN - ARUCO_FIELD_SPAN_MIN) /
+        (ARUCO_FIELD_SPAN_MAX - ARUCO_FIELD_SPAN_MIN),
       0,
       1
     );
@@ -5054,7 +4871,7 @@ function drawHud() {
     textAlign(CENTER, BOTTOM);
     fill(205, 232, 245, 180);
     textSize(s * 0.8);
-    text('POINT AT THE FULL GREEN TAPE SQUARE', width / 2, height - 20);
+    text('POINT AT THE CENTER ARUCO MARKER', width / 2, height - 20);
   }
 
   pop();
@@ -5071,11 +4888,6 @@ function setDevMode(on) {
     }
     resetLobbyArmedUntil = 0;
     fieldSliderDrag = false;
-    if (fieldReseedPending) {
-      fieldReseedPending = false;
-      if (shareConnected) shared.foodSeedDay = -1;
-      else localFoodDay = -1;
-    }
   }
 }
 
@@ -5561,7 +5373,7 @@ function mousePressed() {
 
     if (hitRect(fieldSliderHit, mouseX, mouseY)) {
       fieldSliderDrag = true;
-      setFieldUnitsFromSlider(mouseX);
+      setArucoFieldSpanFromSlider(mouseX);
       return false;
     }
 
@@ -5630,7 +5442,7 @@ function mousePressed() {
 
 function mouseDragged() {
   if (devMode && fieldSliderDrag) {
-    setFieldUnitsFromSlider(mouseX);
+    setArucoFieldSpanFromSlider(mouseX);
     return false;
   }
   if (panel.open && panel.drag) setStatFromX(panel.drag, mouseX);
@@ -5640,11 +5452,6 @@ function mouseDragged() {
 function mouseReleased() {
   panel.drag = null;
   fieldSliderDrag = false;
-  if (fieldReseedPending) {
-    fieldReseedPending = false;
-    if (shareConnected) shared.foodSeedDay = -1;
-    else localFoodDay = -1;
-  }
   return false;
 }
 
