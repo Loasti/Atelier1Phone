@@ -2363,6 +2363,7 @@ function updateRemote(dt) {
       }
 
       p = shared.pause || p;
+      const votes = Object.assign({}, p.votes || {});
       const tally = pauseTally(p.votes);
       const needed = tally.needed;
       const have = tally.have;
