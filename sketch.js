@@ -4678,6 +4678,10 @@ async function prepareFireFrames(src) {
       const delays = [];
 
       for (let i = 0; i < reader.numFrames(); i++) {
+        // Each frame of OttoFire.gif covers the full canvas and uses disposal
+        // "restore to background". Clear it so the previous flame cannot stay
+        // stuck underneath the next one.
+        pixels.fill(0);
         reader.decodeAndBlitFrameRGBA(i, pixels);
         const canvas = document.createElement('canvas');
         canvas.width = outW;
