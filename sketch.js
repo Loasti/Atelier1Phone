@@ -51,6 +51,7 @@ const FOOD_RADIUS = 0.45;
 const HEAL_FRACTION = 0.25; // fraction of max HP restored by eating
 
 const DAY_SECONDS = 60; // one day: food is tallied and reproduction is checked
+const DAY_INTRO_MS = 2400; // day-transition overlay duration
 const PLACEMENT_REVEAL_MS = 3000; // keep the pause visible after placing
 
 // An Otto burns ENERGY_PER_SIZE × its Size every day. The requirement is
@@ -58,8 +59,23 @@ const PLACEMENT_REVEAL_MS = 3000; // keep the pause visible after placing
 const ENERGY_PER_SIZE = 50;
 const ENERGY_STORE_MULT = 2; // two days of food starts a child at day's end
 const MAX_OTTOS = 12;
-const MUTATE = 0.2; // child stat spread, ±20%
-const MUTATE_SIZE = 0.15; // Size mutates a little more gently
+const MUTATE = 0.5; // child stat spread, ±50%
+const MUTATE_SIZE = 0.5; // every stat uses the same ±50% range
+
+// Extend this table for future mutations. `chance` is the base chance for a
+// newborn; `parentChance` replaces it when a parent already has that mutation.
+const MUTATIONS = [
+  {
+    key: 'fire',
+    label: 'FIRE',
+    chance: 0.1,
+    parentChance: 0.2,
+    burnOnHit: { fraction: 0.1, ticks: 3, interval: 1 },
+  },
+];
+const MUTATION_BY_KEY = Object.fromEntries(
+  MUTATIONS.map((mutation) => [mutation.key, mutation])
+);
 
 const FIGHT_COOLDOWN = 1.1;
 const MAX_HP = 100;
@@ -108,6 +124,7 @@ let marker;
 let ottos = [];
 let nextOttoId = 1;
 let ottoAssets = []; // { gif, layer, fills } for each sprite asset
+let fireFrames = []; // downscaled frames of OttoFire.gif
 let logoImg = null;
 let field;
 let remote = new Map();
@@ -152,6 +169,9 @@ let paused = false;
 let pauseDay = 0;
 let localReady = false;
 let showField = false;
+let dayIntroVisible = null;
+let dayIntroLocalStart = 0;
+let seenDayIntroToken = null;
 
 // Click-to-examine: a temporary screen-space copy floats to the centre with a
 // stats card. The original Otto is never modified.
@@ -199,6 +219,23 @@ let queuedPlacement = null;
 let placementCancelHit = null;
 let placementRevealUntil = 0;
 let placementMode = 'new'; // 'new' or 'stored'
+let placementDragActive = false;
+let placementDragReturning = false;
+let placementDragX = 0;
+let placementDragY = 0;
+let placementDragVX = 0;
+let placementDragTilt = 0;
+let placementDragTiltVel = 0;
+let placementDragFacing = 1;
+let placementDragMoved = false;
+let placementDragStartX = 0;
+let placementDragStartY = 0;
+let placementDragLastX = 0;
+let placementDragLastAt = 0;
+let placementDragGrabDX = 0;
+let placementDragGrabDY = 0;
+let placementDragPointerX = 0;
+let placementDragPointerY = 0;
 let colonySpawned = false;
 let colonyLost = false;
 let storedOttos = [];
@@ -245,6 +282,7 @@ async function setup() {
       arucoFieldSpan: ARUCO_FIELD_SPAN,
       foodPerColony: FOOD_PER_COLONY,
       lobbyResetId: 0,
+      dayIntro: null,
     },
     me: {
       name: 'Otto',
@@ -280,6 +318,8 @@ async function setup() {
     console.warn('Could not load OttoBoxLOGO.png', e);
   }
 
+  fireFrames = await prepareFireFrames('OttoFire.gif');
+
   resetTracking();
   loadStoredOttos();
   lastMillis = millis() / 1000;
@@ -314,6 +354,10 @@ function shareReady() {
   if (typeof shared.foodSeedDay !== 'number') shared.foodSeedDay = 0;
   if (typeof shared.timeScale !== 'number') shared.timeScale = 1;
   if (typeof shared.started !== 'boolean') shared.started = false;
+  if (shared.dayIntro === undefined) shared.dayIntro = null;
+  dayIntroVisible = null;
+  seenDayIntroToken = null;
+  dayIntroLocalStart = 0;
 
   // Dev-mode room settings are shared so one phone changes them for everyone.
   if (typeof shared.arucoFieldSpan !== 'number') {
@@ -433,6 +477,7 @@ function pauseTally(votes) {
 // Placement is allowed in the initial lobby, while paused, or when there is
 // no active colony left to keep the room running.
 function placementWindowOpen() {
+  if (dayIntroActive()) return false;
   return (
     !shareConnected ||
     !shared.started ||
@@ -454,6 +499,70 @@ function allAutoSkip() {
   });
 }
 
+function updateDayIntroState() {
+  const intro = shareConnected ? shared.dayIntro : null;
+  if (!intro || typeof intro !== 'object' || !intro.token) {
+    dayIntroVisible = null;
+    return;
+  }
+  if (intro.token === seenDayIntroToken) return;
+
+  seenDayIntroToken = intro.token;
+  const age = typeof intro.at === 'number' ? Date.now() - intro.at : 0;
+  if (age > 12000) {
+    dayIntroVisible = null;
+    return;
+  }
+  dayIntroVisible = intro;
+  dayIntroLocalStart =
+    millis() - (age > 0 ? Math.min(age, 400) : 0);
+}
+
+function dayIntroActive() {
+  if (!dayIntroVisible) return false;
+  const duration = numberOr(dayIntroVisible.duration, DAY_INTRO_MS);
+  return millis() - dayIntroLocalStart < duration;
+}
+
+function finishPauseVote(p) {
+  const startLobby = !!p.initial && !shared.started;
+  paused = false;
+  localReady = false;
+
+  if (startLobby) {
+    shared.dayIntro = {
+      token: 'day-1-start',
+      from: 0,
+      to: 1,
+      at: Date.now(),
+      duration: DAY_INTRO_MS,
+      startsGame: true,
+    };
+  }
+
+  shared.pause = { active: false, day: dayNumber, votes: {} };
+}
+
+function beginLobbyPause() {
+  if (!shareConnected) {
+    shared.started = true;
+    return;
+  }
+  if (shared.started || dayIntroActive()) return;
+
+  const intro = shared.dayIntro;
+  if (intro && intro.startsGame) return;
+
+  const p = shared.pause;
+  if (p && p.active) return;
+
+  const day = typeof shared.day === 'number' ? shared.day : dayNumber;
+  shared.pause = { active: true, day, votes: {}, initial: true };
+  paused = true;
+  pauseDay = day;
+  localReady = false;
+}
+
 // The lowest connected client id owns the shared day clock. If that phone
 // leaves, the next lowest id takes over automatically.
 function isDayLeader() {
@@ -473,9 +582,31 @@ function updateSharedDayClock(dt) {
   const leader = isDayLeader();
   const now = millis() / 1000;
   const sharedPaused = !!(shared.pause && shared.pause.active);
+  const introActive = dayIntroActive();
 
-  // The room clock waits for the first Otto to be placed.
+  // The room clock waits for the first Otto to be placed, then for the lobby
+  // vote to finish and the first day intro to play.
   if (!shared.started) {
+    const intro = shared.dayIntro;
+    if (intro && intro.startsGame && !dayIntroActive()) {
+      if (leader) {
+        shared.started = true;
+        shared.day = 1;
+        shared.dayElapsed = 0;
+        shared.food = {};
+        shared.foodSeedDay = 0;
+        shared.pause = { active: false, day: 1, votes: {} };
+        shared.dayIntro = null;
+      }
+      dayNumber = 1;
+      dayClock = 0;
+      paused = false;
+      localReady = false;
+      wasPausedForClock = true;
+      wasDayLeader = leader;
+      return;
+    }
+
     dayClock = 0;
     lastElapsedAt = now;
     wasPausedForClock = true;
@@ -493,7 +624,7 @@ function updateSharedDayClock(dt) {
     processColonyDayEnd();
   }
 
-  if (paused || sharedPaused) {
+  if (paused || sharedPaused || introActive) {
     dayClock = typeof shared.dayElapsed === 'number' ? shared.dayElapsed : dayClock;
     lastElapsedAt = now;
     wasPausedForClock = true;
@@ -530,7 +661,16 @@ function updateSharedDayClock(dt) {
     }
 
     if (dayClock >= DAY_SECONDS) {
-      const next = (typeof shared.day === 'number' ? shared.day : dayNumber) + 1;
+      const prevDay = typeof shared.day === 'number' ? shared.day : dayNumber;
+      const next = prevDay + 1;
+      shared.dayIntro = {
+        token: `day-${next}`,
+        from: prevDay,
+        to: next,
+        at: Date.now(),
+        duration: DAY_INTRO_MS,
+        startsGame: false,
+      };
       shared.day = next;
       shared.dayElapsed = 0;
       shared.food = {};
@@ -602,6 +742,9 @@ function resetTracking() {
   paused = false;
   pauseDay = 0;
   localReady = false;
+  dayIntroVisible = null;
+  dayIntroLocalStart = 0;
+  seenDayIntroToken = null;
   examineRef = null;
   examineSnapshot = null;
   examineClone = null;
@@ -640,6 +783,15 @@ function resetTracking() {
   queuedPlacement = null;
   placementCancelHit = null;
   placementMode = 'new';
+  placementDragActive = false;
+  placementDragReturning = false;
+  placementDragX = 0;
+  placementDragY = 0;
+  placementDragVX = 0;
+  placementDragTilt = 0;
+  placementDragTiltVel = 0;
+  placementDragFacing = 1;
+  placementDragMoved = false;
   colonySpawned = false;
   colonyLost = false;
   storedOttos = [];
@@ -735,10 +887,44 @@ function createOtto(stats, x, y, maxHp = MAX_HP, assetIndex = null) {
     death: 0,
     energy: 0, // food eaten so far today; every Otto starts the day empty
     stats: st,
+    mutations: [],
+    burns: {},
   };
 }
 
-// A child copies its parent with a small independent wobble on every stat.
+function normalizeMutations(list) {
+  if (!Array.isArray(list)) return [];
+  return [
+    ...new Set(
+      list.filter(
+        (key) => typeof key === 'string' && MUTATION_BY_KEY[key]
+      )
+    ),
+  ];
+}
+
+function hasMutation(o, key) {
+  return !!(o && Array.isArray(o.mutations) && o.mutations.includes(key));
+}
+
+function hasBurns(o) {
+  return !!(o && o.burns && Object.keys(o.burns).length > 0);
+}
+
+function rollMutations(parent) {
+  const out = [];
+  for (const def of MUTATIONS) {
+    const chance = hasMutation(parent, def.key)
+      ? def.parentChance == null
+        ? def.chance
+        : def.parentChance
+      : def.chance;
+    if (Math.random() < chance) out.push(def.key);
+  }
+  return out;
+}
+
+// A child copies its parent with an independent wobble on every stat.
 function mutateStats(parent) {
   const out = {};
   for (const key of STAT_KEYS) {
@@ -790,6 +976,8 @@ function startExamine(target, kind = 'local') {
       maxHp: target.maxHp || MAX_HP,
       energy: target.energy,
       color,
+      mutations: (target.mutations || []).slice(),
+      burning: hasBurns(target),
     };
   } else {
     examineSnapshot = {
@@ -805,6 +993,8 @@ function startExamine(target, kind = 'local') {
       hp: target.hp,
       energy: 0,
       color,
+      mutations: (target.mutations || []).slice(),
+      burning: target.burning === true,
     };
   }
 
@@ -835,6 +1025,8 @@ function startExamine(target, kind = 'local') {
       isLocal && target.assetIndex != null
         ? ottoAssets[target.assetIndex] || ottoAssetFor(target.id)
         : ottoAssetFor(target.id),
+    mutations: (target.mutations || []).slice(),
+    burning: isLocal ? hasBurns(target) : target.burning === true,
   };
   examineT = 0;
   examineLeaving = false;
@@ -865,6 +1057,8 @@ function spawnDevEnemy() {
     deadTime: 0,
     facing: 1,
     lock: 1,
+    mutations: [],
+    burning: false,
     color: COLONY_COLORS[1 + (n % Math.max(1, COLONY_COLORS.length - 1))],
   };
   remote.set(entry.id, entry);
@@ -933,7 +1127,21 @@ function updateExamine(dt) {
 function drawExamineClone() {
   if (!examineClone) return;
   const c = examineClone;
-  drawOttoAt(c.x, c.y, c.size, 1, c.facing, 0, 1, c.color, c.asset, c.scale);
+  drawOttoAt(
+    c.x,
+    c.y,
+    c.size,
+    1,
+    c.facing,
+    0,
+    1,
+    c.color,
+    c.asset,
+    c.scale,
+    0,
+    hasMutation(c, 'fire'),
+    c.burning ? burnPulse() : 0
+  );
 }
 
 function drawStatsCard() {
@@ -998,6 +1206,30 @@ function drawStatsCard() {
   textSize(s * 0.8);
   text(`OTTO ${id}${isLocal ? '' : ' · DEV'}`, cardX + 10, cardY + 7);
 
+  const mutations =
+    (refUsable && Array.isArray(ref.mutations)
+      ? ref.mutations
+      : snap.mutations) || [];
+  let badgeX = cardX + cardW - 10;
+  textSize(s * 0.5);
+  for (let i = mutations.length - 1; i >= 0; i--) {
+    const def = MUTATION_BY_KEY[mutations[i]];
+    if (!def) continue;
+    const bw = textWidth(def.label) + 12;
+    const bh = s * 1.0;
+    const bx = badgeX - bw;
+    const by = cardY + 6;
+    noStroke();
+    fill(255, 120, 70, 220);
+    rect(bx, by, bw, bh, bh / 2);
+    fill(255, 240, 225, 235);
+    textAlign(CENTER, CENTER);
+    textSize(s * 0.5);
+    text(def.label, bx + bw / 2, by + bh / 2 + 1);
+    badgeX = bx - 5;
+  }
+  textAlign(LEFT, TOP);
+
   if (editable) {
     const keys = ['attack', 'speed', 'size', 'sight', 'aggression', 'hp'];
     const labels = ['ATTACK', 'SPEED', 'SIZE', 'SIGHT', 'AGGRO', 'HP'];
@@ -1008,7 +1240,7 @@ function drawStatsCard() {
       const y = firstY + i * rowH;
       const value =
         key === 'hp'
-          ? `${Math.round(hp)}`
+          ? `${Math.ceil(hp)}`
           : key === 'speed'
           ? Number(st.speed).toFixed(1)
           : key === 'size'
@@ -1054,7 +1286,7 @@ function drawStatsCard() {
       ['SIGHT', st.sight.toFixed(0)],
       ['AGGRESSION', st.aggression],
       ['ENERGY/DAY', need],
-      ['HP', `${Math.max(0, Math.round(hp))}/${maxHp}`],
+      ['HP', `${Math.max(0, Math.ceil(hp))}/${maxHp}`],
       ['ENERGY', Math.round(energy)],
     ];
 
@@ -1102,10 +1334,12 @@ function draw() {
 
   // Shared dev settings can change the world for every phone.
   updateSharedDevState();
+  updateDayIntroState();
 
   // The shared day clock runs even before the camera is live, so a connected
   // room keeps the same time even if one phone is not viewing the field.
   updateSharedDayClock(dt);
+  updatePlacementDrag(dt);
 
   const live =
     window.cameraEnabled &&
@@ -1117,6 +1351,8 @@ function draw() {
   if (!live) {
     drawWaiting(now);
     drawLobbyOverlays();
+    drawPlacementPrompt();
+    drawDayIntro();
     drawFullscreenButton();
     drawDevPinOverlay();
     return;
@@ -1143,7 +1379,7 @@ function draw() {
     if (markerLost > 0.25) fieldLock *= Math.exp(-dt / 0.45);
   }
 
-  if (!paused) {
+  if (!paused && !dayIntroActive() && (!shareConnected || shared.started)) {
     // Full-simulation speed boost. Substepping keeps movement and collisions
     // stable when the day clock is running at 5×.
     const activeTimeScale = shareConnected && typeof shared.timeScale === 'number'
@@ -1190,6 +1426,8 @@ function draw() {
   }
   drawLobbyOverlays();
   if (shareConnected) drawPauseOverlay();
+  drawPlacementPrompt();
+  drawDayIntro();
   drawFullscreenButton();
   drawDevPinOverlay();
 }
@@ -1549,6 +1787,9 @@ function updateBehaviour(dt, sync = true) {
     o.spawn = Math.min(1, o.spawn + dt / 0.5);
     o.pop *= Math.exp(-dt / 0.18);
 
+    updateBurns(o, dt);
+    if (o.dead) continue;
+
     const store = currentFood();
     if (store) eatNearby(o, store);
 
@@ -1582,6 +1823,7 @@ function updateBehaviour(dt, sync = true) {
 // Colony-only end-of-day work. In a shared room every phone runs this once
 // when the shared day advances; the day counter itself is shared.
 function processColonyDayEnd() {
+  clearStatusEffects();
   const parents = [];
 
   // Any Otto that did not eat its daily requirement starves and is removed.
@@ -1616,6 +1858,10 @@ function processColonyDayEnd() {
       o.wander = null;
     }
   }
+
+  // Send the cleared status effects and any newborn mutations immediately,
+  // even though simulation is paused at the day boundary.
+  syncMe();
 }
 
 // Solo day end: colony work plus the local day/pause transition.
@@ -1646,6 +1892,7 @@ function reproduce(parent) {
   child.spawn = 0;
   child.facing = parent.facing;
   child.pop = 1;
+  child.mutations = rollMutations(parent);
   parent.pop = 1;
   ottos.push(child);
 }
@@ -2059,6 +2306,45 @@ function markOttoDead(o) {
 // them. Both hunters and fleeing Ottos can attack their current target. The
 // victim's hurtUntil is a real-time encounter cooldown shared by all attackers,
 // so a 5x day cannot turn it into per-frame damage.
+function applyBurn(o, sourceId, attackDamage) {
+  const def = MUTATION_BY_KEY.fire && MUTATION_BY_KEY.fire.burnOnHit;
+  if (!def || !o || o.dead) return;
+  if (!o.burns) o.burns = {};
+  const burn = o.burns[sourceId] || { ticks: 0, timer: 0, damage: 0 };
+  burn.ticks = def.ticks;
+  burn.timer = def.interval;
+  burn.interval = def.interval;
+  burn.damage = attackDamage * def.fraction;
+  o.burns[sourceId] = burn;
+  o.pop = 1;
+}
+
+function updateBurns(o, dt) {
+  if (!o.burns || o.dead) return;
+  for (const sourceId of Object.keys(o.burns)) {
+    const burn = o.burns[sourceId];
+    burn.timer -= dt;
+    while (burn.timer <= 0 && burn.ticks > 0 && !o.dead) {
+      o.hp = Math.max(0, o.hp - burn.damage);
+      burn.ticks -= 1;
+      burn.timer += burn.interval || 1;
+      o.pop = 1;
+      if (o.hp <= 0) markOttoDead(o);
+    }
+    if (burn.ticks <= 0 || o.dead) delete o.burns[sourceId];
+  }
+  if (o.dead) o.burns = {};
+}
+
+function burnPulse() {
+  return 0.5 + 0.5 * Math.sin(millis() / 180);
+}
+
+function clearStatusEffects() {
+  for (const o of ottos) o.burns = {};
+  for (const r of remote.values()) r.burning = false;
+}
+
 function receiveIncomingAttack(o) {
   if (
     o.dead ||
@@ -2088,9 +2374,14 @@ function receiveIncomingAttack(o) {
   if (!attacker) return;
 
   o.hurtUntil = Date.now() + FIGHT_COOLDOWN * 1000;
-  o.hp = Math.max(0, o.hp - Math.max(1, attacker.attack));
+  const hitDamage = Math.max(1, attacker.attack);
+  o.hp = Math.max(0, o.hp - hitDamage);
   o.pop = 1;
-  if (o.hp <= 0) markOttoDead(o);
+  if (o.hp <= 0) {
+    markOttoDead(o);
+  } else if (hasMutation(attacker, 'fire')) {
+    applyBurn(o, attacker.id, hitDamage);
+  }
 }
 
 function fightIfTouching(o) {
@@ -2239,10 +2530,12 @@ function syncMe() {
       speed: o.stats.speed,
       aggression: o.stats.aggression,
       sight: o.stats.sight,
-      hp: Math.max(0, Math.round(o.hp)),
+      hp: Math.max(0, Math.round(o.hp * 100) / 100),
       maxHp: Math.max(1, Math.round(o.maxHp || MAX_HP)),
       assetIndex: o.assetIndex == null ? -1 : o.assetIndex,
       mode: o.mode,
+      mutations: Array.isArray(o.mutations) ? o.mutations.slice() : [],
+      burning: hasBurns(o),
       targetId:
         o.target && o.target.foe ? o.target.foe.id : null,
     });
@@ -2291,6 +2584,8 @@ function updateRemote(dt) {
             maxHp: MAX_HP,
             assetIndex: null,
             mode: 'wander',
+            mutations: [],
+            burning: false,
             targetId: null,
             credited: false,
             deadTime: 0,
@@ -2314,6 +2609,8 @@ function updateRemote(dt) {
             ? data.assetIndex
             : null;
         r.mode = typeof data.mode === 'string' ? data.mode : 'wander';
+        r.mutations = normalizeMutations(data.mutations);
+        r.burning = data.burning === true;
         r.targetId =
           typeof data.targetId === 'string' ? data.targetId : null;
 
@@ -2355,6 +2652,8 @@ function updateRemote(dt) {
       if (
         autoSkipDay &&
         !p.forced &&
+        !p.initial &&
+        !dayIntroActive() &&
         Date.now() >= placementRevealUntil &&
         shareClientId &&
         !(p.votes && p.votes[shareClientId])
@@ -2362,41 +2661,41 @@ function updateRemote(dt) {
         castLocalYes();
       }
 
-      p = shared.pause || p;
-      const votes = Object.assign({}, p.votes || {});
-      const tally = pauseTally(p.votes);
-      const needed = tally.needed;
-      const have = tally.have;
+      if (!dayIntroActive()) {
+        p = shared.pause || p;
+        const votes = Object.assign({}, p.votes || {});
+        const tally = pauseTally(p.votes);
+        const needed = tally.needed;
+        const have = tally.have;
 
-      if (needed > 0 && have >= needed) {
-        // Unanimous vote: resume immediately, no countdown.
-        paused = false;
-        localReady = false;
-        shared.pause = { active: false, day: dayNumber, votes: {} };
-      } else if (tally.majority) {
-        if (!p.resumeAt) {
+        if (needed > 0 && have >= needed) {
+          // Unanimous vote: resume immediately, no countdown.
+          finishPauseVote(p);
+        } else if (tally.majority) {
+          if (!p.resumeAt) {
+            shared.pause = {
+              active: true,
+              day: dayNumber,
+              votes: Object.assign({}, votes),
+              resumeAt: Date.now() + 10000,
+              forced: !!p.forced,
+              initial: !!p.initial,
+            };
+            p = shared.pause;
+          }
+          if (p.resumeAt && Date.now() >= p.resumeAt) {
+            finishPauseVote(p);
+          }
+        } else if (p.resumeAt) {
+          // A new participant lowered the majority; cancel the countdown.
           shared.pause = {
             active: true,
             day: dayNumber,
             votes: Object.assign({}, votes),
-            resumeAt: Date.now() + 10000,
             forced: !!p.forced,
+            initial: !!p.initial,
           };
-          p = shared.pause;
         }
-        if (p.resumeAt && Date.now() >= p.resumeAt) {
-          paused = false;
-          localReady = false;
-          shared.pause = { active: false, day: dayNumber, votes: {} };
-        }
-      } else if (p.resumeAt) {
-        // A new participant lowered the majority; cancel the countdown.
-        shared.pause = {
-          active: true,
-          day: dayNumber,
-          votes: Object.assign({}, votes),
-          forced: !!p.forced,
-        };
       }
     } else if (!p.active || p.day !== dayNumber) {
       paused = false;
@@ -2462,10 +2761,82 @@ function numberOr(v, fallback) {
 
 // ------------------------------------------------------------------ drawing
 
+function drawDayIntro() {
+  if (!dayIntroActive() || !dayIntroVisible) return;
+
+  const intro = dayIntroVisible;
+  const duration = numberOr(intro.duration, DAY_INTRO_MS);
+  const progress = constrain(
+    (millis() - dayIntroLocalStart) / duration,
+    0,
+    1
+  );
+  const fadeIn = constrain(progress / 0.12, 0, 1);
+  const fadeOut = constrain((1 - progress) / 0.12, 0, 1);
+  const alpha = Math.min(fadeIn, fadeOut);
+  if (alpha <= 0.01) return;
+
+  // Old day rolls up and fades out; new day rises from below.
+  const roll = constrain((progress - 0.36) / 0.28, 0, 1);
+  const eased =
+    roll < 0.5 ? 2 * roll * roll : 1 - Math.pow(-2 * roll + 2, 2) / 2;
+
+  const oldLabel = intro.from > 0 ? `DAY ${intro.from}` : 'LOBBY';
+  const newLabel = `DAY ${intro.to}`;
+  const unit = Math.min(width, height);
+  const numberSize = constrain(unit * 0.14, 44, 104);
+  const labelSize = constrain(unit * 0.04, 11, 20);
+  const centerX = width / 2;
+  const centerY = height / 2;
+  const travel = numberSize * 0.85;
+  const oldAlpha = alpha * (1 - eased);
+  const newAlpha = alpha * eased;
+
+  push();
+  noStroke();
+  fill(4, 10, 16, 198 * alpha);
+  rect(0, 0, width, height);
+
+  fill(126, 255, 190, 180 * alpha);
+  rect(
+    centerX - labelSize * 5,
+    centerY - numberSize * 0.95,
+    labelSize * 10,
+    Math.max(1.5, labelSize * 0.09),
+    2
+  );
+
+  textAlign(CENTER, CENTER);
+  if (oldAlpha > 0.01) {
+    fill(240, 252, 255, 235 * oldAlpha);
+    textSize(numberSize);
+    text(oldLabel, centerX, centerY - eased * travel);
+  }
+  if (newAlpha > 0.01) {
+    fill(126, 255, 190, 240 * newAlpha);
+    textSize(numberSize);
+    text(newLabel, centerX, centerY + (1 - eased) * travel);
+  }
+
+  fill(170, 215, 235, 210 * alpha);
+  textSize(labelSize);
+  text(
+    intro.startsGame ? 'THE COLONY AWAKENS' : 'A NEW DAY',
+    centerX,
+    centerY + numberSize * 0.85
+  );
+  pop();
+}
+
 function drawPauseOverlay() {
   // The creation screens already have full layouts; they must not be covered
   // by the pause card.
-  if (allocationActive || storageOpen) {
+  if (allocationActive || storageOpen || placementActive) {
+    yesHit = null;
+    return;
+  }
+
+  if (dayIntroActive()) {
     yesHit = null;
     return;
   }
@@ -2497,7 +2868,12 @@ function drawPauseOverlay() {
   textAlign(LEFT, TOP);
   fill(240, 252, 255, 235);
   textSize(s * 0.85);
-  text(`DAY ${dayNumber} · PAUSED`, cardX + 10, cardY + 6);
+  const lobby = !shared.started;
+  text(
+    lobby ? 'LOBBY · READY' : `DAY ${dayNumber} · PAUSED`,
+    cardX + 10,
+    cardY + 6
+  );
 
   if (shareConnected) {
     const p = shared.pause || {};
@@ -2515,8 +2891,8 @@ function drawPauseOverlay() {
       needed === 0
         ? 'WAITING FOR A COLONY'
         : majority
-        ? `RESUMING IN ${secs}s · ${have}/${needed}`
-        : `Waiting: ${have}/${needed}`,
+        ? `${lobby ? 'STARTING' : 'RESUMING'} IN ${secs}s · ${have}/${needed}`
+        : `${lobby ? 'READY' : 'Waiting'}: ${have}/${needed}`,
       cardX + 10,
       cardY + 6 + s * 1.15
     );
@@ -2550,7 +2926,14 @@ function drawPauseOverlay() {
       fill(localReady ? color(126, 255, 190, 230) : color(150, 235, 255, 200));
       textAlign(CENTER, CENTER);
       textSize(s * 0.72);
-      text(localReady ? 'YES ✓' : 'YES', bx + bw / 2, by + bh / 2 + 1);
+      const readyLabel = lobby
+        ? localReady
+          ? 'START ✓'
+          : 'START'
+        : localReady
+        ? 'YES ✓'
+        : 'YES';
+      text(readyLabel, bx + bw / 2, by + bh / 2 + 1);
     }
   } else {
     fill(180, 220, 240, 190);
@@ -2606,6 +2989,7 @@ function storedOttoData(o) {
     maxHp: o.maxHp,
     energy: o.energy,
     assetIndex: o.assetIndex,
+    mutations: Array.isArray(o.mutations) ? o.mutations.slice() : [],
   };
 }
 
@@ -2638,6 +3022,7 @@ function createStoredOtto(s) {
   o.id = numberOr(s.id, o.id);
   o.hp = constrain(numberOr(s.hp, o.maxHp), 1, o.maxHp);
   o.energy = Math.max(0, numberOr(s.energy, 0));
+  o.mutations = normalizeMutations(s.mutations);
   o.mode = 'stored';
   return o;
 }
@@ -2759,7 +3144,7 @@ function placeStoredOtto(fx, fy) {
   o.chaseIgnoreUntil = 0;
   o.chaseStartDist = 0;
   o.chaseElapsed = 0;
-  o.spawn = paused ? 1 : 0;
+  o.spawn = paused || !shared.started ? 1 : 0;
   o.dead = false;
   o.death = 0;
   ottos.push(o);
@@ -2776,7 +3161,7 @@ function placeStoredOtto(fx, fy) {
   storageSelectedId = null;
   allocationActive = false;
   colonyLost = false;
-  shared.started = true;
+  beginLobbyPause();
   placementRevealUntil = Date.now() + PLACEMENT_REVEAL_MS;
   if (window.me) me.colorIndex = teamColorIndex;
   syncMe();
@@ -2793,7 +3178,7 @@ function placeNewOttoAt(fx, fy) {
     pendingMaxHp,
     pendingAssetIndex
   );
-  placed.spawn = paused ? 1 : 0;
+  placed.spawn = paused || !shared.started ? 1 : 0;
   ottos.push(placed);
   colonySpawned = true;
   colonyLost = false;
@@ -2803,7 +3188,7 @@ function placeNewOttoAt(fx, fy) {
   placementMode = 'new';
   allocationActive = false;
   fieldEntered = true;
-  shared.started = true;
+  beginLobbyPause();
   storageDismissed = false;
   placementRevealUntil = Date.now() + PLACEMENT_REVEAL_MS;
   if (window.me) me.colorIndex = teamColorIndex;
@@ -3199,32 +3584,336 @@ function drawAllocationScreen() {
   pop();
 }
 
+function placementDragHome() {
+  return { x: width / 2, y: height * 0.6 };
+}
+
+function placementDragGap() {
+  return constrain(height * 0.02, 10, 24);
+}
+
+function placementOttoHeightAt(sx, sy) {
+  const info = placementPreviewInfo();
+  if (!info) return Math.min(width, height) * 0.18;
+
+  let groundScale = Math.max(1, Math.min(width, height) * 0.07);
+  if (field.ok) {
+    const spot = screenToField(sx, sy);
+    if (spot) {
+      groundScale = constrain(fieldScreenScale(spot.x, spot.y).avg, 4, 200);
+    }
+  }
+  return OTTO_UNITS_TALL * info.size * groundScale * 1.06;
+}
+
+function resetPlacementDrag() {
+  const home = placementDragHome();
+  placementDragActive = false;
+  placementDragReturning = false;
+  placementDragX = home.x;
+  placementDragY = home.y;
+  placementDragVX = 0;
+  placementDragTilt = 0;
+  placementDragTiltVel = 0;
+  placementDragFacing = 1;
+  placementDragMoved = false;
+  placementDragLastX = home.x;
+  placementDragLastAt = millis();
+  placementDragGrabDX = 0;
+  placementDragGrabDY = 0;
+  placementDragPointerX = home.x;
+  placementDragPointerY = home.y;
+}
+
+function placementPreviewInfo() {
+  if (placementMode === 'stored') {
+    const o = getStoredOtto(pendingStoredId);
+    if (!o) return null;
+    return {
+      size: o.stats.size || 1,
+      color: COLONY_COLORS[teamColorIndex] || COLONY_COLORS[0],
+      fire: hasMutation(o, 'fire'),
+      asset:
+        o.assetIndex == null
+          ? ottoAssetFor(o.id)
+          : ottoAssets[o.assetIndex] || ottoAssetFor(o.id),
+    };
+  }
+  if (!pendingStats) return null;
+  return {
+    size: pendingStats.size || 1,
+    color: COLONY_COLORS[teamColorIndex] || COLONY_COLORS[0],
+    fire: false,
+    asset: ottoAssets[pendingAssetIndex] || ottoAssetFor(nextOttoId),
+  };
+}
+
+function placementDragMetrics() {
+  const info = placementPreviewInfo();
+  if (!info) return null;
+
+  let x = placementDragX;
+  let y = placementDragY;
+  let groundScale = Math.max(1, Math.min(width, height) * 0.07);
+
+  if (field.ok) {
+    const spot = screenToField(x, y);
+    if (spot) {
+      const p = fieldToScreen(spot.x, spot.y);
+      if (isFinite(p.x) && isFinite(p.y)) {
+        x = p.x;
+        y = p.y;
+        groundScale = constrain(
+          fieldScreenScale(spot.x, spot.y).avg,
+          4,
+          200
+        );
+      }
+    }
+  }
+
+  const h = OTTO_UNITS_TALL * info.size * groundScale;
+  const w = h * (OTTO_CROP.w / OTTO_CROP.h);
+  return { info, x, y, w, h, groundScale };
+}
+
+function placementDragHitRect() {
+  const m = placementDragMetrics();
+  if (!m) return null;
+  return {
+    x: m.x - m.w * 0.65,
+    y: m.y - m.h * 1.2,
+    w: m.w * 1.3,
+    h: m.h * 1.35,
+  };
+}
+
+function screenInsideField(sx, sy) {
+  if (!field.ok || fieldLock < 0.05) return false;
+  const f = screenToField(sx, sy);
+  return !!f && Math.abs(f.x) <= FIELD_HALF && Math.abs(f.y) <= FIELD_HALF;
+}
+
+function attemptPlacementAtScreen(sx, sy) {
+  if (!screenInsideField(sx, sy)) return false;
+
+  const stored =
+    placementMode === 'stored' ? getStoredOtto(pendingStoredId) : null;
+  if (placementMode === 'stored' && !stored) {
+    placementActive = false;
+    resetPlacementDrag();
+    return true;
+  }
+  if (placementMode !== 'stored' && !pendingStats) {
+    placementActive = false;
+    resetPlacementDrag();
+    return true;
+  }
+
+  const f = screenToField(sx, sy);
+  const margin = Math.max(
+    0.8,
+    1.5 *
+      (stored
+        ? stored.stats.size
+        : pendingStats
+        ? pendingStats.size
+        : 1)
+  );
+  const spot = clampToField(f.x, f.y, margin);
+
+  if (!placementWindowOpen()) {
+    if (!allAutoSkip()) return false;
+    queuedPlacement = {
+      x: spot.x,
+      y: spot.y,
+      mode: placementMode,
+      storedId: stored ? stored.id : null,
+    };
+    placementQueued = true;
+    placementActive = false;
+    resetPlacementDrag();
+    return true;
+  }
+
+  if (placementMode === 'stored') {
+    placeStoredOtto(spot.x, spot.y);
+  } else {
+    placeNewOttoAt(spot.x, spot.y);
+  }
+  return true;
+}
+
+function startPlacementDrag(sx, sy) {
+  placementDragActive = true;
+  placementDragReturning = false;
+  placementDragMoved = false;
+  placementDragStartX = sx;
+  placementDragStartY = sy;
+  placementDragLastX = sx;
+  placementDragLastAt = millis();
+  placementDragVX = 0;
+  placementDragTiltVel = 0;
+  placementDragGrabDX = constrain(placementDragX - sx, -20, 20);
+  placementDragGrabDY = placementOttoHeightAt(sx, sy) + placementDragGap();
+  placementDragX = sx + placementDragGrabDX;
+  placementDragY = sy + placementDragGrabDY;
+  placementDragPointerX = sx;
+  placementDragPointerY = sy;
+}
+
+function updatePlacementDrag(dt) {
+  if (!placementActive) {
+    placementDragActive = false;
+    placementDragReturning = false;
+    return;
+  }
+
+  const home = placementDragHome();
+  if (placementDragActive) {
+    placementDragVX *= Math.exp(-dt * 5);
+    const target = -placementDragVX * 0.0018;
+    placementDragTiltVel += (target - placementDragTilt) * 60 * dt;
+    placementDragTiltVel *= Math.exp(-dt * 4.5);
+    placementDragTilt += placementDragTiltVel * dt;
+    if (placementDragVX < -12) placementDragFacing = -1;
+    else if (placementDragVX > 12) placementDragFacing = 1;
+  } else if (placementDragReturning) {
+    const k = 1 - Math.exp(-dt / 0.14);
+    placementDragX = lerp(placementDragX, home.x, k);
+    placementDragY = lerp(placementDragY, home.y, k);
+    placementDragTilt += (0 - placementDragTilt) * Math.min(1, dt * 10);
+    placementDragTiltVel *= Math.exp(-dt * 12);
+    if (Math.hypot(placementDragX - home.x, placementDragY - home.y) < 1.2) {
+      placementDragReturning = false;
+      placementDragX = home.x;
+      placementDragY = home.y;
+      placementDragTilt = 0;
+      placementDragTiltVel = 0;
+    }
+  } else {
+    placementDragX = home.x;
+    placementDragY = home.y;
+    placementDragTilt *= Math.exp(-dt * 10);
+    placementDragTiltVel *= Math.exp(-dt * 10);
+    placementDragVX *= Math.exp(-dt * 6);
+  }
+}
+
+function placementDragPose() {
+  const m = placementDragMetrics();
+  if (!m) return null;
+
+  // Swing around the finger's contact point, not the Otto's feet. At rest the
+  // virtual hinge sits one gap above the top of the Otto.
+  const usePointer = placementDragActive || placementDragReturning;
+  const pivotX = usePointer ? placementDragPointerX : m.x;
+  const pivotY = usePointer
+    ? placementDragPointerY
+    : m.y - m.h - placementDragGap();
+  const dx = m.x - pivotX;
+  const dy = m.y - pivotY;
+  const cos = Math.cos(placementDragTilt);
+  const sin = Math.sin(placementDragTilt);
+  return {
+    m,
+    pivotX,
+    pivotY,
+    x: pivotX + dx * cos - dy * sin,
+    y: pivotY + dx * sin + dy * cos,
+  };
+}
+
+function drawPlacementDragOtto() {
+  const pose = placementDragPose();
+  if (!pose) return;
+  const m = pose.m;
+  const ctx = drawingContext;
+
+  ctx.save();
+  ctx.globalAlpha = 0.32;
+  ctx.fillStyle = 'rgba(0,0,0,0.65)';
+  ctx.beginPath();
+  ctx.ellipse(
+    pose.x,
+    pose.y,
+    Math.max(8, m.w * 0.36),
+    Math.max(3, m.w * 0.36 * 0.3),
+    0,
+    0,
+    Math.PI * 2
+  );
+  ctx.fill();
+  ctx.restore();
+
+  if (screenInsideField(pose.x, pose.y)) {
+    ctx.save();
+    ctx.strokeStyle = 'rgba(126, 255, 190, 0.9)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.ellipse(
+      pose.x,
+      pose.y,
+      Math.max(10, m.w * 0.48),
+      Math.max(4, m.w * 0.48 * 0.3),
+      0,
+      0,
+      Math.PI * 2
+    );
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  drawOttoAt(
+    pose.x,
+    pose.y,
+    m.info.size,
+    0.96,
+    placementDragFacing,
+    0.12,
+    1,
+    m.info.color,
+    m.info.asset,
+    m.groundScale * 1.04,
+    placementDragTilt,
+    m.info.fire,
+    0
+  );
+}
+
 function drawPlacementPrompt() {
-  push();
-  noStroke();
+  if (!shareConnected || !placementActive) return;
+
   const s = constrain(width * 0.031, 10, 16);
   const windowOpen = placementWindowOpen();
   const canQueue = !windowOpen && allAutoSkip();
-  const msg = !window.cameraEnabled
-    ? 'TAP TO START THE CAMERA'
-    : field.ok && fieldLock > 0.05
-    ? windowOpen
-      ? 'TAP INSIDE THE FIELD TO PLACE YOUR OTTO'
-      : canQueue
-      ? 'TAP TO QUEUE PLACEMENT FOR NEXT PAUSE'
-      : 'WAITING FOR PAUSE TO PLACE'
-    : 'SHOW THE CENTER ARUCO MARKER TO PLACE YOUR OTTO';
+  const fieldReady = field.ok && fieldLock > 0.05;
+
+  push();
+  noStroke();
+  fill(4, 10, 16, 130);
+  rect(0, 0, width, height);
+
   textAlign(CENTER, CENTER);
-  textSize(s * 0.8);
-  const w = textWidth(msg) + 36;
-  const h = s * 2.6;
-  const x = width / 2 - w / 2;
-  const y = height - h - 28;
-  fill(4, 10, 16, 205);
-  rect(x, y, w, h, h / 2);
-  fill(240, 252, 255, 230);
-  text(msg, width / 2, y + h / 2 + 1);
-  if (!windowOpen) drawPlacementCancel(s, y);
+  fill(240, 252, 255, 235);
+  textSize(constrain(width * 0.06, 18, 30));
+  text('DRAG TO PLACE', width / 2, height * 0.16);
+
+  fill(170, 215, 235, 210);
+  textSize(constrain(width * 0.033, 10, 16));
+  const sub = !window.cameraEnabled
+    ? 'TAP TO START THE CAMERA'
+    : !fieldReady
+    ? 'SHOW THE CENTER ARUCO MARKER'
+    : !windowOpen && !canQueue
+    ? 'WAITING FOR PAUSE TO PLACE'
+    : !windowOpen && canQueue
+    ? 'RELEASE TO QUEUE FOR NEXT PAUSE'
+    : 'RELEASE INSIDE THE FIELD';
+  text(sub, width / 2, height * 0.16 + s * 2.2);
+
+  drawPlacementDragOtto();
+  drawPlacementCancel(s, height - 24);
   pop();
 }
 
@@ -3486,7 +4175,8 @@ function drawStorageGrid(
       by + cardH - 32,
       previewH,
       color,
-      storedAssetFor(o)
+      storedAssetFor(o),
+      hasMutation(o, 'fire')
     );
     fill(240, 252, 255, 225);
     textAlign(CENTER, CENTER);
@@ -3578,7 +4268,14 @@ function drawStorageDetail(
   textAlign(CENTER, TOP);
   textSize(Math.max(12, s * 0.82));
   text(`OTTO #${o.id}`, previewCx, contentY + 2);
-  drawOttoPreview(previewCx, groundY, previewH, color, storedAssetFor(o));
+  drawOttoPreview(
+    previewCx,
+    groundY,
+    previewH,
+    color,
+    storedAssetFor(o),
+    hasMutation(o, 'fire')
+  );
 
   const rows = [
     ['ATTACK', o.stats.attack],
@@ -3690,6 +4387,7 @@ function handleStoragePress() {
       placementQueued = false;
       queuedPlacement = null;
       placementMode = 'stored';
+      resetPlacementDrag();
       return;
     }
     if (hitRect(storageDiscardHit, mouseX, mouseY)) {
@@ -3736,7 +4434,6 @@ function drawLobbyOverlays() {
   }
   if (storageOpen) drawStoragePanel();
   else if (allocationActive) drawAllocationScreen();
-  else if (placementActive) drawPlacementPrompt();
   else if (placementQueued) drawQueuedPlacementPrompt();
   else if (colonyLost) drawColonyLostScreen();
 }
@@ -3875,6 +4572,41 @@ function randomAvailableColorIndex() {
     return Math.floor(Math.random() * COLONY_COLORS.length);
   }
   return list[Math.floor(Math.random() * list.length)];
+}
+
+async function prepareFireFrames(src) {
+  const img = new Image();
+  img.style.position = 'fixed';
+  img.style.left = '-10000px';
+  img.style.width = '1px';
+  img.style.height = '1px';
+  document.body.appendChild(img);
+
+  try {
+    await new Promise((resolve, reject) => {
+      img.onload = resolve;
+      img.onerror = reject;
+      img.src = src;
+    });
+
+    // OttoFire.gif is very large. Sample a handful of animation frames into
+    // small canvases and discard the source instead of keeping huge raw frames.
+    const frames = [];
+    for (let i = 0; i < 5; i++) {
+      const canvas = document.createElement('canvas');
+      canvas.width = 360;
+      canvas.height = 360;
+      canvas.getContext('2d').drawImage(img, 0, 0, 360, 360);
+      frames.push(canvas);
+      await new Promise((resolve) => setTimeout(resolve, 140));
+    }
+    return frames;
+  } catch (e) {
+    console.warn('Could not load OttoFire.gif', e);
+    return [];
+  } finally {
+    document.body.removeChild(img);
+  }
 }
 
 // The Otto sprites are line art: the body is transparent. Tinting with
@@ -4123,7 +4855,10 @@ function drawLocalOttos() {
       o.hp / (o.maxHp || MAX_HP),
       color,
       o.assetIndex == null ? ottoAssetFor(o.id) : ottoAssets[o.assetIndex] || ottoAssetFor(o.id),
-      fieldScreenScale(o.pos.x, o.pos.y).avg
+      fieldScreenScale(o.pos.x, o.pos.y).avg,
+      0,
+      hasMutation(o, 'fire'),
+      hasBurns(o) ? burnPulse() : 0
     );
   }
 }
@@ -4149,12 +4884,34 @@ function drawRemoteOttos() {
       r.hp / (r.maxHp || MAX_HP),
       r.dev ? r.color : colonyColorFor(r.client),
       r.assetIndex == null ? ottoAssetFor(r.id) : ottoAssets[r.assetIndex] || ottoAssetFor(r.id),
-      fieldScreenScale(r.x, r.y).avg
+      fieldScreenScale(r.x, r.y).avg,
+      0,
+      hasMutation(r, 'fire'),
+      r.burning ? burnPulse() : 0
     );
   }
 }
 
-function drawOttoPreview(cx, groundY, h, color, asset) {
+function currentFireFrame() {
+  if (!fireFrames.length) return null;
+  return fireFrames[Math.floor(millis() / 130) % fireFrames.length];
+}
+
+function drawFireOverlay(ctx, x, y, w, h) {
+  const frame = currentFireFrame();
+  if (!frame) return;
+  const sx = w / OTTO_CROP.w;
+  const sy = h / OTTO_CROP.h;
+  ctx.drawImage(
+    frame,
+    x - OTTO_CROP.x * sx,
+    y - OTTO_CROP.y * sy,
+    360 * sx,
+    360 * sy
+  );
+}
+
+function drawOttoPreview(cx, groundY, h, color, asset, fire = false) {
   const art = asset || ottoAssets[0];
   if (!art) return;
   const w = h * (OTTO_CROP.w / OTTO_CROP.h);
@@ -4202,6 +4959,7 @@ function drawOttoPreview(cx, groundY, h, color, asset) {
   }
 
   ctx.drawImage(art.layer.canvas, cx - w / 2, groundY - h, w, h);
+  if (fire) drawFireOverlay(ctx, cx - w / 2, groundY - h, w, h);
 }
 
 function drawOttoAt(
@@ -4214,7 +4972,10 @@ function drawOttoAt(
   hpFrac = 1,
   color = COLONY_COLORS[0],
   asset = null,
-  groundScale = 1
+  groundScale = 1,
+  tilt = 0,
+  fire = false,
+  burnPulse = 0
 ) {
   const art = asset || ottoAssets[0];
   if (!art) return;
@@ -4259,11 +5020,22 @@ function drawOttoAt(
     lc.restore();
   }
 
+  if (burnPulse > 0.01) {
+    lc.save();
+    lc.globalCompositeOperation = 'source-atop';
+    lc.globalAlpha = 0.18 + 0.42 * constrain(burnPulse, 0, 1);
+    lc.fillStyle = 'rgb(255, 72, 52)';
+    lc.fillRect(0, 0, OTTO_CROP.w, OTTO_CROP.h);
+    lc.restore();
+  }
+
   ctx.save();
   ctx.globalAlpha = alpha;
   ctx.translate(cx, groundY);
+  ctx.rotate(tilt);
   ctx.scale(facing, 1);
   ctx.drawImage(art.layer.canvas, -w / 2, -h, w, h);
+  if (fire) drawFireOverlay(ctx, -w / 2, -h, w, h);
 
   // Small health bar above a damaged Otto.
   if (hpFrac < 0.999 && alpha > 0.03) {
@@ -4501,6 +5273,7 @@ function forceLobbyReset() {
   shared.foodSeedDay = 0;
   shared.started = false;
   shared.pause = { active: false, day: 0, votes: {} };
+  shared.dayIntro = null;
   applyLobbyReset();
 }
 
@@ -4525,6 +5298,9 @@ function applyLobbyReset() {
   paused = false;
   pauseDay = 0;
   localReady = false;
+  dayIntroVisible = null;
+  dayIntroLocalStart = 0;
+  seenDayIntroToken = null;
   fieldEntered = false;
   showField = false;
   placementRevealUntil = 0;
@@ -5195,6 +5971,7 @@ function hitRect(r, x, y) {
 
 function castLocalYes() {
   if (!shareConnected || !paused) return;
+  if (dayIntroActive()) return;
   if (!playerIds().includes(window.shareClientId)) return;
   localReady = true;
   const p = shared.pause || { active: true, day: dayNumber, votes: {} };
@@ -5203,6 +5980,7 @@ function castLocalYes() {
   const next = { active: true, day: dayNumber, votes };
   if (p.resumeAt) next.resumeAt = p.resumeAt;
   if (p.forced) next.forced = true;
+  if (p.initial) next.initial = true;
   shared.pause = next;
 }
 
@@ -5265,53 +6043,18 @@ function mousePressed() {
       placementQueued = false;
       queuedPlacement = null;
       placementMode = 'new';
+      resetPlacementDrag();
     }
     return false;
   }
 
   if (placementActive) {
-    if (field.ok && fieldLock > 0.05) {
-      const tap = screenToField(mouseX, mouseY);
-      if (!tap) return false;
-      const stored =
-        placementMode === 'stored' ? getStoredOtto(pendingStoredId) : null;
-      if (placementMode === 'stored' && !stored) {
-        placementActive = false;
-        return false;
-      }
-      const spot = clampToField(
-        tap.x,
-        tap.y,
-        Math.max(
-          0.8,
-          1.5 *
-            (stored
-              ? stored.stats.size
-              : pendingStats
-              ? pendingStats.size
-              : 1)
-        )
-      );
-
-      if (!placementWindowOpen()) {
-        if (!allAutoSkip()) return false;
-        queuedPlacement = {
-          x: spot.x,
-          y: spot.y,
-          mode: placementMode,
-          storedId: stored ? stored.id : null,
-        };
-        placementQueued = true;
-        placementActive = false;
-        return false;
-      }
-
-      if (placementMode === 'stored') {
-        placeStoredOtto(spot.x, spot.y);
-      } else {
-        placeNewOttoAt(spot.x, spot.y);
-      }
+    const dragHit = placementDragHitRect();
+    if (dragHit && hitRect(dragHit, mouseX, mouseY)) {
+      startPlacementDrag(mouseX, mouseY);
+      return false;
     }
+    attemptPlacementAtScreen(mouseX, mouseY);
     return false;
   }
 
@@ -5442,6 +6185,35 @@ function mousePressed() {
 }
 
 function mouseDragged() {
+  if (placementActive && placementDragActive) {
+    const now = millis();
+    const dtMs = Math.max(8, now - placementDragLastAt);
+    const dx = mouseX - placementDragLastX;
+    placementDragVX = lerp(
+      placementDragVX,
+      (dx / dtMs) * 1000,
+      0.45
+    );
+    placementDragGrabDY =
+      placementOttoHeightAt(mouseX, mouseY) + placementDragGap();
+    placementDragX = mouseX + placementDragGrabDX;
+    placementDragY = mouseY + placementDragGrabDY;
+    placementDragPointerX = mouseX;
+    placementDragPointerY = mouseY;
+    if (
+      Math.hypot(
+        mouseX - placementDragStartX,
+        mouseY - placementDragStartY
+      ) > 4
+    ) {
+      placementDragMoved = true;
+    }
+    placementDragLastX = mouseX;
+    placementDragLastAt = now;
+    placementDragReturning = false;
+    return false;
+  }
+
   if (devMode && fieldSliderDrag) {
     setArucoFieldSpanFromSlider(mouseX);
     return false;
@@ -5451,6 +6223,20 @@ function mouseDragged() {
 }
 
 function mouseReleased() {
+  if (placementActive && placementDragActive) {
+    const pose = placementDragPose();
+    placementDragActive = false;
+    if (
+      placementDragMoved &&
+      pose &&
+      attemptPlacementAtScreen(pose.x, pose.y)
+    ) {
+      return false;
+    }
+    placementDragReturning = true;
+    return false;
+  }
+
   panel.drag = null;
   fieldSliderDrag = false;
   return false;

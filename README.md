@@ -35,6 +35,9 @@ https://YOUR-USERNAME.github.io/YOUR-REPO-NAME/
 - The marker's four detected corners fix the play area's centre, scale and orientation. The play area is a larger square centred on the marker, spanning **MARKER SPAN** marker widths across (default 10, adjustable in dev mode).
 - The marker's perspective is smoothed and mapped onto the field homography. Food, other Ottos and every movement in the rules are measured in field units, so behaviour stays physical when the phone moves closer or further away.
 - The Otto is drawn from the animated `Otto1.gif` sprite, cropped to the creature and scaled by its **Size** stat.
+- Placing an Otto no longer starts the day by itself. The room enters a **lobby pause**, and only active colonies vote. A simple majority starts a 10-second countdown; a unanimous vote starts immediately. The first day begins with a **LOBBY → DAY 1** transition.
+- Placement is a drag: the screen dims, the Otto appears in the centre, and you drag it into the field. Dropping inside places it immediately; dropping outside returns it to the centre. Tapping inside the field remains a shortcut.
+- Every day change plays a short shared day-transition overlay. Votes are held until the overlay finishes, so every phone sees the new day together.
 - Every quarter second the Otto picks the nearest thing inside its **Sight**: food it can eat, or another player's Otto. It then wanders, eats, flees or hunts. Its position is broadcast to the room, so each phone sees the other players' creatures in the same field.
 - A **JOIN SHARED SPACE** button appears in the HUD. Tapping it connects this phone to the class room (`a1-orbit`) on the p5-phone Share server; the HUD then shows how many phones are online. Playing solo stays available if you never join.
 - The **DEV** button opens the tuning controls: simulation speed, daily food per colony, marker span, pause-all and lobby reset.
@@ -60,6 +63,12 @@ Decisions, in order, when the Otto looks around:
 4. Otherwise **wander** slowly near the marker.
 
 Food lives in the shared room, so every phone sees the same pieces. Any phone tops the supply back up to six, which keeps the demo alive if the host's phone sleeps. One Otto per phone, and every other phone's Otto is a potential rival.
+
+## Mutations
+
+Newborn Ottos mutate every stat within **±50%** of the parent. Each newborn also has a **10% chance** to gain the **FIRE** mutation; a child of a Fire Otto has a **20% chance**. Fire Ottos show the fire overlay on the field and a **FIRE** badge on their stat card.
+
+Fire attacks apply a burn for **10% of the hit damage per simulation second for 3 ticks**. A new hit from the same Fire Otto refreshes and updates that stack; different Fire Ottos add their own separate stacks. Burned Ottos pulse red, and all status effects are cleared at the end of each day. Mutations persist in storage.
 
 ## Tips for a good demo
 
