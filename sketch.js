@@ -77,6 +77,28 @@ const MUTATION_BY_KEY = Object.fromEntries(
   MUTATIONS.map((mutation) => [mutation.key, mutation])
 );
 
+// Colony-themed names. Generated names avoid duplicates in the colony when
+// possible; manual renames may collide and are disambiguated by birth order.
+const OTTO_NAME_POOL = [
+  'Acorn', 'Alder', 'Amber', 'Ash', 'Aspen', 'Badger', 'Bark', 'Basil',
+  'Birch', 'Blaze', 'Bloom', 'Bramble', 'Briar', 'Bristle', 'Brook',
+  'Burrow', 'Cedar', 'Chime', 'Cinder', 'Clover', 'Coal', 'Cove',
+  'Cricket', 'Cypress', 'Daisy', 'Dapple', 'Dawn', 'Dew', 'Drift', 'Dune',
+  'Dust', 'Echo', 'Elder', 'Elm', 'Ember', 'Fern', 'Fennel', 'Fig',
+  'Finch', 'Flint', 'Fog', 'Fox', 'Frost', 'Glade', 'Glen', 'Gorse',
+  'Grove', 'Hail', 'Haze', 'Hazel', 'Heath', 'Heather', 'Hickory',
+  'Holly', 'Honey', 'Ivy', 'Juniper', 'Kestrel', 'Lark', 'Leaf',
+  'Lichen', 'Lily', 'Linden', 'Maple', 'Marrow', 'Meadow', 'Mesa', 'Mint',
+  'Moss', 'Moth', 'Mud', 'Nettle', 'Night', 'Oak', 'Oat', 'Onyx',
+  'Pebble', 'Pepper', 'Petal', 'Pine', 'Plum', 'Quill', 'Rain', 'Reed',
+  'Ridge', 'Rill', 'Rowan', 'Rush', 'Rust', 'Sage', 'Sand', 'Sap',
+  'Shade', 'Shadow', 'Shell', 'Silver', 'Sky', 'Slate', 'Smoke', 'Snow',
+  'Sorrel', 'Spark', 'Spruce', 'Stone', 'Storm', 'Sunny', 'Thistle',
+  'Thorn', 'Timber', 'Topaz', 'Vale', 'Vine', 'Wisp', 'Willow', 'Wind',
+  'Yarrow',
+];
+const OTTO_NAME_MAX = 18;
+
 const FIGHT_COOLDOWN = 1.1;
 const MAX_HP = 100;
 const DEATH_LINGER = 0.8; // dead Ottos stay visible briefly so peers see hp reach 0
@@ -228,6 +250,14 @@ let allocationPoints = {
 let allocationRemaining = 10;
 let allocationHits = [];
 let allocationConfirmHit = null;
+let allocationRandomizeHit = null;
+let founderNameHit = null;
+let nameEditHit = null;
+let draftOttoName = '';
+let draftIsFounder = false;
+let founderProfile = null;
+let pendingName = '';
+let pendingFounder = false;
 let colorHits = [];
 let teamColorIndex = 0;
 let pendingAssetIndex = 0;
@@ -277,6 +307,7 @@ let storagePrevHit = null;
 let storageNextHit = null;
 const STORAGE_KEY = 'otto-stored-v2';
 const LEGACY_STORAGE_KEY = 'otto-stored-v1';
+const FOUNDER_STORAGE_KEY = 'otto-founder-v1';
 
 async function setup() {
   createCanvas(windowWidth, windowHeight);
@@ -342,6 +373,7 @@ async function setup() {
   burnIcon = await prepareBurnIcon('OttoBurnIcon.gif');
 
   resetTracking();
+  loadFounderProfile();
   loadStoredOttos();
   lastMillis = millis() / 1000;
 
@@ -414,11 +446,8 @@ function shareReady() {
       storageOpen = true;
       storageDismissed = false;
     } else {
-      if (!allocationActive) {
-        pendingAssetIndex = randomAssetIndex();
-        teamColorIndex = randomAvailableColorIndex();
-      }
-      allocationActive = true;
+      if (!allocationActive) resetAllocation();
+      else allocationActive = true;
       storageOpen = false;
     }
   }
@@ -805,6 +834,13 @@ function resetTracking() {
   allocationRemaining = 10;
   allocationHits = [];
   allocationConfirmHit = null;
+  allocationRandomizeHit = null;
+  founderNameHit = null;
+  nameEditHit = null;
+  draftOttoName = '';
+  draftIsFounder = false;
+  pendingName = '';
+  pendingFounder = false;
   colorHits = [];
   teamColorIndex = 0;
   pendingAssetIndex = randomAssetIndex();
@@ -882,6 +918,127 @@ function maxHpFromAllocation(points) {
   return Math.max(50, MAX_HP + points.hp * 10);
 }
 
+// ------------------------------------------------------------- otto names
+
+function cleanOttoName(value) {
+  if (typeof value !== 'string') return '';
+  return value
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, OTTO_NAME_MAX);
+}
+
+function nameKey(value) {
+  return cleanOttoName(value).toLowerCase();
+}
+
+function ottoBirthNumber(o) {
+  if (!o) return 0;
+  const raw = o.id;
+  const tail =
+    typeof raw === 'number'
+      ? raw
+      : parseInt(String(raw == null ? '' : raw).split('#').pop(), 10);
+  return Number.isFinite(tail) ? tail : 0;
+}
+
+function ottoIsFounder(o) {
+  if (!o) return false;
+  if (o.founder === true) return true;
+  if (o.client) return false;
+  return ottoBirthNumber(o) === 1;
+}
+
+function localColonyNameSource() {
+  const list = [];
+  const seen = new Set();
+  for (const o of ottos) {
+    if (!o || seen.has(o.id)) continue;
+    seen.add(o.id);
+    list.push(o);
+  }
+  for (const o of storedOttos) {
+    if (!o || seen.has(o.id)) continue;
+    seen.add(o.id);
+    list.push(o);
+  }
+  return list;
+}
+
+function remoteColonyNameSource(target) {
+  const client = target && target.client;
+  const list = [];
+  for (const r of remote.values()) {
+    if (!r) continue;
+    if (client && r.client !== client) continue;
+    list.push(r);
+  }
+  return list;
+}
+
+function duplicateNameRank(target, source) {
+  const key = nameKey(target && target.name);
+  if (!key || !Array.isArray(source)) return 1;
+  const matches = source
+    .filter((o) => o && nameKey(o.name) === key)
+    .sort((a, b) => ottoBirthNumber(a) - ottoBirthNumber(b));
+  let index = matches.findIndex((o) => o === target);
+  if (index < 0 && target && target.id != null) {
+    index = matches.findIndex((o) => o.id === target.id);
+  }
+  return index >= 0 ? index + 1 : 1;
+}
+
+// Detail views add the birth number. Everywhere else the name is shown alone,
+// unless two Ottos share it; then the later one gets 2, 3, and so on.
+function ottoDisplayName(target, options = {}) {
+  const remote = options.remote === true;
+  const showNumber = options.number === true;
+  const fallback = remote
+    ? 'Rival ' + ottoBirthNumber(target)
+    : 'Otto ' + ottoBirthNumber(target);
+  const name = cleanOttoName(target && target.name) || fallback;
+  const number = ottoBirthNumber(target);
+
+  if (showNumber) {
+    return number > 0 ? `${name} #${number}` : name;
+  }
+
+  const source =
+    options.source ||
+    (remote ? remoteColonyNameSource(target) : localColonyNameSource());
+  const withTarget = source.some(
+    (o) => o === target || (o && target && o.id === target.id)
+  )
+    ? source
+    : source.concat([target]);
+  const rank = duplicateNameRank(target, withTarget);
+  return rank > 1 ? `${name} ${rank}` : name;
+}
+
+function colonyNameList(excludeId = null) {
+  const names = [];
+  for (const o of ottos) {
+    if (!o || o.id === excludeId) continue;
+    const name = cleanOttoName(o.name);
+    if (name) names.push(name);
+  }
+  for (const o of storedOttos) {
+    if (!o || o.id === excludeId) continue;
+    const name = cleanOttoName(o.name);
+    if (name) names.push(name);
+  }
+  return names;
+}
+
+function randomOttoName(excludeId = null) {
+  const used = new Set(colonyNameList(excludeId).map(nameKey));
+  const free = OTTO_NAME_POOL.filter((name) => !used.has(nameKey(name)));
+  const pool = free.length ? free : OTTO_NAME_POOL;
+  return pool[Math.floor(Math.random() * pool.length)];
+}
+
 // Daily energy cost is a pure function of Size, so it cannot be edited or
 // passed down directly. Every other system asks for it here.
 function energyRequirementFor(size) {
@@ -892,6 +1049,8 @@ function createOtto(stats, x, y, maxHp = MAX_HP, assetIndex = null) {
   const st = stats || defaultStats();
   return {
     id: nextOttoId++,
+    name: '',
+    founder: false,
     pos: { x: x || 0, y: y || 0 },
     maxHp,
     hp: maxHp,
@@ -1004,11 +1163,21 @@ function resetDayLog() {
   };
 }
 
-// Local Ottos are "OTTO 4"; peers arrive as "client#4" and read as "RIVAL 4".
-function dayLogOttoName(id, local = true) {
-  if (local) return 'OTTO ' + id;
-  const tail = String(id == null ? '?' : id).split('#').pop();
-  return 'RIVAL ' + tail;
+// Names go into the log without a birth number. Duplicate names get a 2, 3,
+// and so on, while the stat card keeps the actual colony birth number.
+function dayLogOttoName(target, local = true) {
+  let o = target;
+  if (!o || typeof o !== 'object') {
+    if (local) {
+      o =
+        ottos.find((entry) => entry && entry.id === target) ||
+        storedOttos.find((entry) => entry && entry.id === target) ||
+        { id: target, name: '' };
+    } else {
+      o = remote.get(target) || { id: target, name: '' };
+    }
+  }
+  return ottoDisplayName(o, { remote: !local });
 }
 
 function logDayEvent(text, tone = 'note', countKey = null) {
@@ -1068,6 +1237,8 @@ function startExamine(target, kind = 'local') {
   if (isLocal) {
     examineSnapshot = {
       id: target.id,
+      name: cleanOttoName(target.name),
+      founder: ottoIsFounder(target),
       stats: { ...target.stats },
       hp: target.hp,
       maxHp: target.maxHp || MAX_HP,
@@ -1079,6 +1250,9 @@ function startExamine(target, kind = 'local') {
   } else {
     examineSnapshot = {
       id: target.id,
+      name: cleanOttoName(target.name),
+      founder: target.founder === true,
+      client: target.client,
       maxHp: target.maxHp || MAX_HP,
       stats: {
         attack: target.attack,
@@ -1118,6 +1292,8 @@ function startExamine(target, kind = 'local') {
     scale: groundScale,
     facing: target.facing || 1,
     color,
+    name: cleanOttoName(target.name),
+    founder: isLocal ? ottoIsFounder(target) : target.founder === true,
     asset:
       isLocal && target.assetIndex != null
         ? ottoAssets[target.assetIndex] || ottoAssetFor(target.id)
@@ -1147,6 +1323,22 @@ function toggleExaminedMutation(key) {
   if (examineKind === 'local') syncMe();
 }
 
+function renameExaminedOtto() {
+  const o = examineRef;
+  if (!o || examineKind !== 'local') return;
+  const current =
+    cleanOttoName(o.name) || randomOttoName(o.id) || 'Otto';
+  const entered = window.prompt('Name this Otto', current);
+  if (entered == null) return;
+  const name = cleanOttoName(entered);
+  if (!name) return;
+  o.name = name;
+  if (examineSnapshot) examineSnapshot.name = name;
+  if (examineClone) examineClone.name = name;
+  if (ottoIsFounder(o)) saveFounderProfile(o);
+  syncMe();
+}
+
 function spawnDevEnemy() {
   if (shareConnected) return;
   const n = nextDevId++;
@@ -1157,6 +1349,8 @@ function spawnDevEnemy() {
     id: 'dev#' + n,
     client: 'dev-' + n,
     dev: true,
+    name: OTTO_NAME_POOL[n % OTTO_NAME_POOL.length],
+    founder: false,
     x: Math.cos(a) * r,
     y: Math.sin(a) * r,
     tx: Math.cos(a) * r,
@@ -1211,6 +1405,10 @@ function adjustDevStat(key, dir) {
         : examineRef[key];
     }
   }
+
+  if (isLocal && ottoIsFounder(examineRef)) {
+    saveFounderProfile(examineRef);
+  }
 }
 
 function dismissExamine() {
@@ -1263,6 +1461,7 @@ function drawStatsCard() {
   devHits = [];
   mutationHits = [];
   storeHit = null;
+  nameEditHit = null;
   if (!examineClone || examineT < 0.15) return;
   const ref = examineRef;
   const snap = examineSnapshot;
@@ -1285,14 +1484,13 @@ function drawStatsCard() {
   const hp = refUsable ? ref.hp : snap.hp;
   const maxHp = (refUsable && ref.maxHp) || snap.maxHp || MAX_HP;
   const energy = refUsable && isLocal ? ref.energy : snap.energy;
-  const id = snap.id;
   const need = energyRequirementFor(st.size);
   const editable = devMode && !shareConnected;
   const canStore =
     shareConnected && paused && isLocal && refUsable && !ref.dead;
 
   const s = constrain(width * 0.031, 10, 16);
-  const cardW = editable ? s * 18 : s * 15.5;
+  const cardW = isLocal || editable ? s * 18 : s * 16;
   const mutationToolsH = devMode ? s * 1.8 : 0;
   const cardH =
     (editable ? s * 12.5 : canStore ? s * 14 : s * 11) + mutationToolsH;
@@ -1320,31 +1518,91 @@ function drawStatsCard() {
   noStroke();
 
   textAlign(LEFT, TOP);
-  fill(240, 252, 255, 235);
-  textSize(s * 0.8);
-  text(`OTTO ${id}${isLocal ? '' : ' · DEV'}`, cardX + 10, cardY + 7);
-
+  const displayTarget = refUsable ? ref : snap;
+  const founder = refUsable
+    ? isLocal
+      ? ottoIsFounder(ref)
+      : ref.founder === true
+    : snap.founder === true;
   const mutations =
     (refUsable && Array.isArray(ref.mutations)
       ? ref.mutations
       : snap.mutations) || [];
+
   let badgeX = cardX + cardW - 10;
+  const badgeY = cardY + 6;
+  const badgeH = s * 1.0;
   textSize(s * 0.5);
+  const mutationBadges = [];
   for (let i = mutations.length - 1; i >= 0; i--) {
     const def = MUTATION_BY_KEY[mutations[i]];
     if (!def) continue;
-    const bw = textWidth(def.label) + 12;
-    const bh = s * 1.0;
-    const bx = badgeX - bw;
-    const by = cardY + 6;
+    mutationBadges.push({ def, bw: textWidth(def.label) + 12 });
+  }
+  for (const badge of mutationBadges) {
+    const bx = badgeX - badge.bw;
     noStroke();
     fill(255, 120, 70, 220);
-    rect(bx, by, bw, bh, bh / 2);
+    rect(bx, badgeY, badge.bw, badgeH, badgeH / 2);
     fill(255, 240, 225, 235);
     textAlign(CENTER, CENTER);
     textSize(s * 0.5);
-    text(def.label, bx + bw / 2, by + bh / 2 + 1);
+    text(badge.def.label, bx + badge.bw / 2, badgeY + badgeH / 2 + 1);
     badgeX = bx - 5;
+  }
+
+  if (founder) {
+    textSize(s * 0.5);
+    const fw = textWidth('FOUNDER') + 12;
+    const fx = badgeX - fw;
+    noStroke();
+    fill(126, 255, 190, 210);
+    rect(fx, badgeY, fw, badgeH, badgeH / 2);
+    fill(6, 30, 24, 235);
+    textAlign(CENTER, CENTER);
+    textSize(s * 0.5);
+    text('FOUNDER', fx + fw / 2, badgeY + badgeH / 2 + 1);
+    badgeX = fx - 5;
+  }
+
+  let editX = null;
+  let editW = 0;
+  if (isLocal) {
+    textSize(s * 0.5);
+    editW = textWidth('EDIT') + 10;
+    editX = badgeX - editW;
+    noFill();
+    stroke(140, 230, 255, 130);
+    strokeWeight(1);
+    rect(editX, badgeY, editW, badgeH, badgeH / 2);
+    noStroke();
+    fill(190, 235, 250, 220);
+    textAlign(CENTER, CENTER);
+    textSize(s * 0.5);
+    text('EDIT', editX + editW / 2, badgeY + badgeH / 2 + 1);
+    badgeX = editX - 5;
+  }
+
+  const nameMax = Math.max(s * 5, badgeX - (cardX + 10) - 4);
+  fill(240, 252, 255, 235);
+  textAlign(LEFT, TOP);
+  textSize(s * 0.8);
+  text(
+    fitLogText(
+      ottoDisplayName(displayTarget, { number: true, remote: !isLocal }),
+      nameMax
+    ),
+    cardX + 10,
+    cardY + 7
+  );
+
+  if (isLocal && editX != null) {
+    nameEditHit = {
+      x: cardX + 10,
+      y: cardY + 4,
+      w: Math.max(s * 6, editX + editW - (cardX + 10)),
+      h: s * 1.2,
+    };
   }
   textAlign(LEFT, TOP);
 
@@ -1991,7 +2249,7 @@ function processColonyDayEnd(endedDay = dayNumber) {
       o.dead = true;
       ottos.splice(i, 1);
       logDayEvent(
-        `${dayLogOttoName(o.id)} starved`,
+        `${dayLogOttoName(o)} starved`,
         'bad',
         'starved'
       );
@@ -2052,6 +2310,8 @@ function reproduce(parent) {
     parent.pos.x + Math.cos(a) * d,
     parent.pos.y + Math.sin(a) * d
   );
+  child.name = randomOttoName(child.id);
+  child.founder = false;
   child.spawn = 0;
   child.facing = parent.facing;
   child.pop = 1;
@@ -2059,12 +2319,12 @@ function reproduce(parent) {
   parent.pop = 1;
   ottos.push(child);
 
-  logDayEvent(`${dayLogOttoName(child.id)} born`, 'good', 'born');
+  logDayEvent(`${dayLogOttoName(child)} born`, 'good', 'born');
   for (const key of child.mutations) {
     const def = MUTATION_BY_KEY[key];
     if (!def) continue;
     logDayEvent(
-      `${dayLogOttoName(child.id)} mutated: ${def.label}`,
+      `${dayLogOttoName(child)} mutated: ${def.label}`,
       'mut',
       'mutations'
     );
@@ -2508,7 +2768,7 @@ function updateBurns(o, dt) {
       if (o.hp <= 0) {
         markOttoDead(o);
         logDayEvent(
-          `${dayLogOttoName(o.id)} burned out`,
+          `${dayLogOttoName(o)} burned out`,
           'bad',
           'lost'
         );
@@ -2567,14 +2827,14 @@ function receiveIncomingAttack(o) {
   if (o.hp <= 0) {
     markOttoDead(o);
     logDayEvent(
-      `${dayLogOttoName(o.id)} was killed by ${dayLogOttoName(attacker.id, false)}`,
+      `${dayLogOttoName(o)} was killed by ${dayLogOttoName(attacker, false)}`,
       'bad',
       'lost'
     );
   } else if (hasMutation(attacker, 'fire')) {
     if (applyBurn(o, attacker.id, hitDamage)) {
       logDayEvent(
-        `${dayLogOttoName(o.id)} was set ablaze`,
+        `${dayLogOttoName(o)} was set ablaze`,
         'warn',
         'burns'
       );
@@ -2602,7 +2862,7 @@ function fightIfTouching(o) {
       foe.loggedDeath = true;
       foe.deadTime = 0;
       logDayEvent(
-        `${dayLogOttoName(o.id)} killed ${dayLogOttoName(foe.id, false)}`,
+        `${dayLogOttoName(o)} killed ${dayLogOttoName(foe, false)}`,
         'good',
         'killed'
       );
@@ -2610,7 +2870,7 @@ function fightIfTouching(o) {
     if (o.hp <= 0) {
       markOttoDead(o);
       logDayEvent(
-        `${dayLogOttoName(o.id)} was killed by ${dayLogOttoName(foe.id, false)}`,
+        `${dayLogOttoName(o)} was killed by ${dayLogOttoName(foe, false)}`,
         'bad',
         'lost'
       );
@@ -2736,6 +2996,8 @@ function syncMe() {
   for (const o of ottos) {
     list.push({
       id: o.id,
+      name: cleanOttoName(o.name),
+      founder: ottoIsFounder(o),
       x: Math.round(o.pos.x * 100) / 100,
       y: Math.round(o.pos.y * 100) / 100,
       size: Math.round(o.stats.size * 100) / 100,
@@ -2786,6 +3048,8 @@ function updateRemote(dt) {
           r = {
             id,
             client: base,
+            name: '',
+            founder: false,
             x: data.x,
             y: data.y,
             tx: data.x,
@@ -2814,6 +3078,8 @@ function updateRemote(dt) {
 
         r.tx = data.x;
         r.ty = data.y;
+        r.name = cleanOttoName(data.name);
+        r.founder = data.founder === true;
         r.size = numberOr(data.size, 1);
         r.attack = numberOr(data.attack, 10);
         r.speed = numberOr(data.speed, 1);
@@ -2973,7 +3239,7 @@ function awardKill(foe) {
   healOtto(victor);
   victor.pop = 1;
   logDayEvent(
-    `${dayLogOttoName(victor.id)} killed ${dayLogOttoName(foe.id, false)}`,
+    `${dayLogOttoName(victor)} killed ${dayLogOttoName(foe, false)}`,
     'good',
     'killed'
   );
@@ -3219,7 +3485,6 @@ function drawDayLog() {
   for (let i = 0; i < chips.length; i += 3) {
     summaryRows.push(chips.slice(i, i + 3).join('  ·  '));
   }
-  if (!summaryRows.length) summaryRows.push('A QUIET DAY');
 
   const entries = snap.entries;
   const lineH = s * 1.45;
@@ -3316,7 +3581,7 @@ function drawDayLog() {
     fill(150, 195, 215, 150);
     textAlign(CENTER, CENTER);
     textSize(s * 0.8);
-    text('NOTHING ELSE HAPPENED', left + innerW / 2, viewY + viewH / 2);
+    text('A quiet day', left + innerW / 2, viewY + viewH / 2);
     textAlign(LEFT, TOP);
   }
 
@@ -3367,21 +3632,34 @@ function drawDayLog() {
 }
 
 function resetAllocation() {
-  allocationPoints = {
-    attack: 0,
-    speed: 0,
-    size: 0,
-    sight: 0,
-    aggression: 0,
-    hp: 0,
-  };
-  allocationRemaining = 10;
+  draftIsFounder = isDraftFounder();
+  const appliedProfile = applyFounderProfileToAllocation();
+  if (!appliedProfile) {
+    allocationPoints = {
+      attack: 0,
+      speed: 0,
+      size: 0,
+      sight: 0,
+      aggression: 0,
+      hp: 0,
+    };
+    allocationRemaining = 10;
+    teamColorIndex = randomAvailableColorIndex();
+    pendingAssetIndex = randomAssetIndex();
+  }
+  draftOttoName =
+    draftIsFounder && founderProfile && founderProfile.name
+      ? founderProfile.name
+      : randomOttoName();
+  pendingName = draftOttoName;
+  pendingFounder = draftIsFounder;
   allocationActive = true;
   allocationHits = [];
   allocationConfirmHit = null;
+  allocationRandomizeHit = null;
+  founderNameHit = null;
+  nameEditHit = null;
   colorHits = [];
-  teamColorIndex = randomAvailableColorIndex();
-  pendingAssetIndex = randomAssetIndex();
   storageOpen = false;
   storageSelectedId = null;
   storageDiscardArmed = false;
@@ -3405,6 +3683,8 @@ function resetAllocation() {
 function storedOttoData(o) {
   return {
     id: o.id,
+    name: cleanOttoName(o.name),
+    founder: ottoIsFounder(o),
     stats: o.stats,
     hp: o.hp,
     maxHp: o.maxHp,
@@ -3420,6 +3700,8 @@ function saveStoredOttos() {
       localStorage.removeItem(STORAGE_KEY);
       return;
     }
+    const storedFounder = storedOttos.find((o) => ottoIsFounder(o));
+    if (storedFounder) saveFounderProfile(storedFounder);
     localStorage.setItem(
       STORAGE_KEY,
       JSON.stringify({
@@ -3441,6 +3723,8 @@ function createStoredOtto(s) {
     s.assetIndex == null ? null : s.assetIndex
   );
   o.id = numberOr(s.id, o.id);
+  o.name = cleanOttoName(s.name) || randomOttoName(o.id);
+  o.founder = s.founder === true || ottoBirthNumber(o) === 1;
   o.hp = constrain(numberOr(s.hp, o.maxHp), 1, o.maxHp);
   o.energy = Math.max(0, numberOr(s.energy, 0));
   o.mutations = normalizeMutations(s.mutations);
@@ -3462,8 +3746,10 @@ function loadStoredOttos() {
         teamColorIndex = data.colorIndex;
       }
       storedOttos = [];
+      let migrated = false;
       for (const s of list) {
         if (!s || !s.stats) continue;
+        if (!cleanOttoName(s.name)) migrated = true;
         const o = createStoredOtto(s);
         if (storedOttos.some((entry) => entry.id === o.id)) {
           o.id = nextOttoId++;
@@ -3471,6 +3757,8 @@ function loadStoredOttos() {
         storedOttos.push(o);
         nextOttoId = Math.max(nextOttoId, o.id + 1);
       }
+      syncFounderFromStored();
+      if (migrated) saveStoredOttos();
       return;
     }
 
@@ -3486,6 +3774,7 @@ function loadStoredOttos() {
       storedOttos = [o];
       nextOttoId = Math.max(nextOttoId, o.id + 1);
       saveStoredOttos();
+      syncFounderFromStored();
       localStorage.removeItem(LEGACY_STORAGE_KEY);
     }
   } catch (e) {
@@ -3495,6 +3784,166 @@ function loadStoredOttos() {
     } catch (e2) {}
   }
 }
+
+// ----------------------------------------------------------- founder profile
+
+function syncFounderFromStored() {
+  const stored = storedOttos.find((o) => ottoIsFounder(o));
+  if (stored) saveFounderProfile(stored);
+}
+
+function normalizeFounderProfile(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const stats = {};
+  for (const key of STAT_KEYS) {
+    const def = STAT_DEFS[key];
+    const value = raw.stats && Number(raw.stats[key]);
+    stats[key] = Number.isFinite(value)
+      ? constrain(value, def.min, def.max)
+      : defaultStats()[key];
+  }
+  return {
+    name: cleanOttoName(raw.name),
+    stats,
+    maxHp: Math.max(50, numberOr(raw.maxHp, MAX_HP)),
+    assetIndex:
+      typeof raw.assetIndex === 'number' && raw.assetIndex >= 0
+        ? raw.assetIndex
+        : null,
+    colorIndex:
+      typeof raw.colorIndex === 'number' && COLONY_COLORS[raw.colorIndex]
+        ? raw.colorIndex
+        : null,
+  };
+}
+
+function loadFounderProfile() {
+  try {
+    const raw = localStorage.getItem(FOUNDER_STORAGE_KEY);
+    if (!raw) return;
+    founderProfile = normalizeFounderProfile(JSON.parse(raw));
+    if (founderProfile && founderProfile.name) {
+      draftOttoName = founderProfile.name;
+    }
+  } catch (e) {
+    founderProfile = null;
+  }
+}
+
+function saveFounderProfile(o) {
+  if (!o) return;
+  const data = {
+    name: cleanOttoName(o.name) || randomOttoName(o.id),
+    stats: { ...o.stats },
+    maxHp: o.maxHp || MAX_HP,
+    assetIndex: o.assetIndex == null ? null : o.assetIndex,
+    colorIndex: teamColorIndex,
+  };
+  founderProfile = data;
+  try {
+    localStorage.setItem(FOUNDER_STORAGE_KEY, JSON.stringify(data));
+  } catch (e) {
+    // Storage is optional; ignore unavailable/blocked localStorage.
+  }
+}
+
+function allocationPointsFromFounder(profile) {
+  const base = defaultStats();
+  const points = {};
+  for (const key of STAT_KEYS) {
+    const step = allocationStepFor(key);
+    points[key] = Math.round((profile.stats[key] - base[key]) / step);
+  }
+  points.hp = Math.round((profile.maxHp - MAX_HP) / 10);
+  return points;
+}
+
+function applyFounderProfileToAllocation() {
+  if (!founderProfile) return false;
+  allocationPoints = allocationPointsFromFounder(founderProfile);
+  const sum = Object.values(allocationPoints).reduce((a, b) => a + b, 0);
+  allocationRemaining = constrain(10 - sum, 0, 99);
+
+  const used = activeColonyColorIndexes();
+  if (
+    founderProfile.colorIndex != null &&
+    !used.has(founderProfile.colorIndex)
+  ) {
+    teamColorIndex = founderProfile.colorIndex;
+  } else {
+    teamColorIndex = randomAvailableColorIndex();
+  }
+  pendingAssetIndex =
+    founderProfile.assetIndex != null &&
+    founderProfile.assetIndex >= 0 &&
+    founderProfile.assetIndex < ottoAssets.length
+      ? founderProfile.assetIndex
+      : randomAssetIndex();
+  return true;
+}
+
+function isDraftFounder() {
+  return nextOttoId === 1;
+}
+
+function randomizeOttoDraft() {
+  allocationPoints = {
+    attack: 0,
+    speed: 0,
+    size: 0,
+    sight: 0,
+    aggression: 0,
+    hp: 0,
+  };
+  allocationRemaining = 10;
+  const keys = ['attack', 'speed', 'size', 'sight', 'aggression', 'hp'];
+
+  // Sometimes lower a few stats first. Reductions follow the same limits as
+  // the manual minus buttons: at most five steps below base per stat and
+  // fewer than ten reduction points in total.
+  const reductions = Math.floor(Math.random() * 7);
+  for (let i = 0; i < reductions; i++) {
+    const canLower = keys.filter((key) => canReduceAllocation(key));
+    if (!canLower.length) break;
+    const key = canLower[Math.floor(Math.random() * canLower.length)];
+    allocationPoints[key] -= 1;
+    allocationRemaining += 1;
+  }
+
+  // Spend the remaining points (including any gained from reductions).
+  let guard = 0;
+  while (allocationRemaining > 0 && guard < 1000) {
+    const key = keys[Math.floor(Math.random() * keys.length)];
+    if (key === 'hp' || !allocationAtMax(key)) {
+      allocationPoints[key] += 1;
+      allocationRemaining -= 1;
+    }
+    guard += 1;
+  }
+  pendingAssetIndex = randomAssetIndex();
+  teamColorIndex = randomAvailableColorIndex();
+
+  // Reroll the name too, keeping the current name out of the pool when possible.
+  const currentKey = nameKey(draftOttoName);
+  let nextName = randomOttoName();
+  for (let i = 0; i < 12 && nameKey(nextName) === currentKey; i++) {
+    nextName = randomOttoName();
+  }
+  draftOttoName = nextName;
+}
+
+function editDraftOttoName() {
+  const current = draftOttoName || randomOttoName() || 'Otto';
+  const entered = window.prompt(
+    draftIsFounder ? 'Name the founder Otto' : 'Name this Otto',
+    current
+  );
+  if (entered == null) return;
+  const name = cleanOttoName(entered);
+  if (!name) return;
+  draftOttoName = name;
+}
+
 
 function getStoredOtto(id) {
   return storedOttos.find((o) => o.id === id) || null;
@@ -3543,6 +3992,8 @@ function storeOtto(o) {
 function placeStoredOtto(fx, fy) {
   const o = getStoredOtto(pendingStoredId);
   if (!o) return;
+  o.name = cleanOttoName(o.name) || randomOttoName(o.id);
+  o.founder = o.founder === true || ottoBirthNumber(o) === 1;
   pendingStoredId = null;
   const p = clampToField(
     fx,
@@ -3599,8 +4050,11 @@ function placeNewOttoAt(fx, fy) {
     pendingMaxHp,
     pendingAssetIndex
   );
+  placed.name = cleanOttoName(pendingName) || randomOttoName(placed.id);
+  placed.founder = pendingFounder === true || placed.id === 1;
   placed.spawn = paused || !shared.started ? 1 : 0;
   ottos.push(placed);
+  if (placed.founder) saveFounderProfile(placed);
   colonySpawned = true;
   colonyLost = false;
   placementActive = false;
@@ -3752,6 +4206,8 @@ function drawAllocationScreen() {
   allocationHits = [];
   colorHits = [];
   allocationConfirmHit = null;
+  allocationRandomizeHit = null;
+  founderNameHit = null;
 
   // Colours worn by living colonies are unavailable. If a colour became
   // occupied while the picker was open, move the selection to a free one.
@@ -3774,7 +4230,7 @@ function drawAllocationScreen() {
   noStroke();
 
   const pad = Math.max(12, s * 0.9);
-  const headerH = Math.max(58, s * 3.6);
+  const headerH = Math.max(88, s * 5.6);
   const footerH = Math.max(58, s * 3.2);
   const contentY = panelY + headerH;
   const contentH = panelH - headerH - footerH;
@@ -3823,6 +4279,49 @@ function drawAllocationScreen() {
     pointBoxY + pointBoxH * 0.36
   );
 
+  // Founder/new name row under the title.
+  const nameSize = Math.max(13, s * 0.9);
+  const nameLabelSize = Math.max(10, s * 0.72);
+  const nameCenterY = panelY + headerH - s * 1.4;
+
+  textAlign(LEFT, CENTER);
+  fill(150, 205, 230, 190);
+  textSize(nameLabelSize);
+  text('NAME:', panelX + pad, nameCenterY + 1);
+  const nameX = panelX + pad + textWidth('NAME:') + s * 0.7;
+
+  const editW = Math.max(40, s * 3.4);
+  const editGap = s * 0.6;
+  const nameMax = Math.max(
+    s * 4,
+    panelX + panelW - pad - nameX - editW - editGap
+  );
+  textSize(nameSize);
+  fill(240, 252, 255, 235);
+  const nameLabel = fitLogText(draftOttoName || 'Otto', nameMax);
+  text(nameLabel, nameX, nameCenterY + 1);
+  const editX = nameX + textWidth(nameLabel) + editGap;
+  const editH = Math.max(18, s * 1.5);
+  const editY = nameCenterY - editH / 2;
+
+  noFill();
+  stroke(140, 230, 255, 120);
+  strokeWeight(1);
+  rect(editX, editY, editW, editH, editH / 2);
+  noStroke();
+  fill(190, 235, 250, 220);
+  textAlign(CENTER, CENTER);
+  textSize(Math.max(9, s * 0.56));
+  text('EDIT', editX + editW / 2, editY + editH / 2 + 1);
+  textAlign(LEFT, TOP);
+
+  founderNameHit = {
+    x: panelX + pad,
+    y: editY - 3,
+    w: editX + editW - (panelX + pad),
+    h: editH + 6,
+  };
+
   // Left column: preview + colour picker, centred vertically beside the stats.
   const cols = 5;
   const swGap = leftW / cols;
@@ -3845,6 +4344,25 @@ function drawAllocationScreen() {
   const leftOffset = Math.max(0, (contentH - leftGroupH) / 2);
   const previewBottom = contentY + leftOffset + previewAreaH;
   const previewCx = panelX + leftW / 2;
+
+  // Founder/new tag sits above the preview sprite.
+  const tagLabel = draftIsFounder ? 'FOUNDER' : 'NEW OTTO';
+  const tagTone = draftIsFounder ? [126, 255, 190] : [150, 220, 255];
+  const tagH = Math.max(18, s * 1.5);
+  textSize(s * 0.55);
+  const tagW = textWidth(tagLabel) + 14;
+  const tagX = previewCx - tagW / 2;
+  const tagY = Math.max(
+    contentY + 2,
+    previewBottom - previewH - tagH - 8
+  );
+  noStroke();
+  fill(tagTone[0], tagTone[1], tagTone[2], 210);
+  rect(tagX, tagY, tagW, tagH, tagH / 2);
+  fill(6, 20, 26, 235);
+  textAlign(CENTER, CENTER);
+  textSize(s * 0.55);
+  text(tagLabel, tagX + tagW / 2, tagY + tagH / 2 + 1);
 
   fill(255, 255, 255, 16);
   ellipse(previewCx, previewBottom, previewH * 1.1, previewH * 0.3);
@@ -3961,34 +4479,48 @@ function drawAllocationScreen() {
     }
   }
 
-  // Bottom confirm button.
+  // Footer: randomize and confirm buttons.
   const confirmH = Math.max(50, s * 2.6);
-  const bx = panelX + pad;
   const by = panelY + panelH - confirmH - 14;
-  const bw = panelW - pad * 2;
+  const totalW = panelW - pad * 2;
+  const gap = Math.max(8, s * 0.7);
+  const randomizeW = Math.min(190, totalW * 0.34);
+  const randomizeX = panelX + pad;
+  const confirmX = randomizeX + randomizeW + gap;
+  const confirmW = totalW - randomizeW - gap;
   const ready = allocationRemaining === 0;
   const windowOpen = placementWindowOpen();
   const canQueue = !windowOpen && allAutoSkip();
   const canConfirm = ready && (windowOpen || canQueue);
-  allocationConfirmHit = {
-    x: bx,
+
+  allocationRandomizeHit = {
+    x: randomizeX,
     y: by,
-    w: bw,
+    w: randomizeW,
+    h: confirmH,
+  };
+  allocationConfirmHit = {
+    x: confirmX,
+    y: by,
+    w: confirmW,
     h: confirmH,
     enabled: canConfirm,
   };
 
-  if (ready && !canConfirm) {
-    textAlign(CENTER, CENTER);
-    textSize(Math.max(10, s * 0.6));
-    fill(255, 200, 110, 200);
-    text('PLACEMENT OPENS DURING PAUSE', bx + bw / 2, by - 8);
-  }
+  noFill();
+  stroke(255, 205, 120, 150);
+  strokeWeight(1);
+  rect(randomizeX, by, randomizeW, confirmH, confirmH / 2);
+  noStroke();
+  fill(255, 220, 150, 225);
+  textAlign(CENTER, CENTER);
+  textSize(Math.max(10, s * 0.72));
+  text('RANDOMIZE', randomizeX + randomizeW / 2, by + confirmH / 2 + 1);
 
   noFill();
   stroke(canConfirm ? color(126, 255, 190, 180) : color(80, 100, 115, 90));
   strokeWeight(1);
-  rect(bx, by, bw, confirmH, confirmH / 2);
+  rect(confirmX, by, confirmW, confirmH, confirmH / 2);
   noStroke();
   fill(canConfirm ? color(126, 255, 190, 230) : color(100, 120, 135, 150));
   textAlign(CENTER, CENTER);
@@ -4000,7 +4532,7 @@ function drawAllocationScreen() {
     : canQueue
     ? 'QUEUE PLACEMENT'
     : 'WAIT FOR PAUSE';
-  text(confirmLabel, bx + bw / 2, by + confirmH / 2 + 1);
+  text(confirmLabel, confirmX + confirmW / 2, by + confirmH / 2 + 1);
 
   pop();
 }
@@ -4602,7 +5134,11 @@ function drawStorageGrid(
     fill(240, 252, 255, 225);
     textAlign(CENTER, CENTER);
     textSize(Math.max(9, s * 0.55));
-    text(`OTTO #${o.id}`, bx + cardW / 2, by + cardH - 20);
+    text(
+      fitLogText(ottoDisplayName(o), cardW - 10),
+      bx + cardW / 2,
+      by + cardH - 20
+    );
     fill(126, 255, 190, 190);
     textSize(Math.max(9, s * 0.5));
     text(
@@ -4688,7 +5224,14 @@ function drawStorageDetail(
   fill(240, 252, 255, 225);
   textAlign(CENTER, TOP);
   textSize(Math.max(12, s * 0.82));
-  text(`OTTO #${o.id}`, previewCx, contentY + 2);
+  text(
+    fitLogText(
+      `${ottoDisplayName(o)}${ottoIsFounder(o) ? ' · FOUNDER' : ''}`,
+      previewW
+    ),
+    previewCx,
+    contentY + 2
+  );
   drawOttoPreview(
     previewCx,
     groundY,
@@ -5920,6 +6463,10 @@ function forceLobbyReset() {
 
 function applyLobbyReset() {
   ottos = [];
+  nextOttoId = 1;
+  for (const o of storedOttos) {
+    nextOttoId = Math.max(nextOttoId, numberOr(o.id, 0) + 1);
+  }
   if (window.me) {
     me.ottos = [];
     me.colorIndex = -1;
@@ -6678,6 +7225,17 @@ function mousePressed() {
   }
 
   if (allocationActive) {
+    if (founderNameHit && hitRect(founderNameHit, mouseX, mouseY)) {
+      editDraftOttoName();
+      return false;
+    }
+    if (
+      allocationRandomizeHit &&
+      hitRect(allocationRandomizeHit, mouseX, mouseY)
+    ) {
+      randomizeOttoDraft();
+      return false;
+    }
     for (const h of colorHits) {
       if (hitRect(h, mouseX, mouseY)) {
         teamColorIndex = h.index;
@@ -6697,6 +7255,8 @@ function mousePressed() {
     ) {
       pendingStats = statsFromAllocation(allocationPoints);
       pendingMaxHp = maxHpFromAllocation(allocationPoints);
+      pendingName = cleanOttoName(draftOttoName) || randomOttoName();
+      pendingFounder = draftIsFounder;
       allocationActive = false;
       placementActive = true;
       placementQueued = false;
@@ -6729,6 +7289,10 @@ function mousePressed() {
 
   // While examining, the store button benches the Otto; any other click closes.
   if (examineClone) {
+    if (nameEditHit && hitRect(nameEditHit, mouseX, mouseY)) {
+      renameExaminedOtto();
+      return false;
+    }
     if (storeHit && hitRect(storeHit, mouseX, mouseY)) {
       if (examineKind === 'local') storeOtto(examineRef);
       return false;

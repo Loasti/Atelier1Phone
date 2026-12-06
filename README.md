@@ -70,6 +70,14 @@ Newborn Ottos mutate every stat within **±50%** of the parent. Each newborn als
 
 Fire attacks apply a burn for **10% of the hit damage per simulation second for 3 ticks**. A new hit from the same Fire Otto refreshes and updates that stack; different Fire Ottos add their own separate stacks. Burned Ottos pulse red and show a stack counter, burn icon and timer bar above the unit. All status effects are cleared at the end of each day. Mutations persist in storage. In dev mode, the stat card also shows a **GIVE MUTATION** row for testing every mutation.
 
+## Otto names and the founder
+
+The first Otto in a colony is its **FOUNDER**. At creation it gets a generated colony-themed name, a **FOUNDER** tag, and can be renamed with **EDIT** on the creation screen or the name row of its stat card. The **RANDOMIZE** button rerolls its name, stats, sprite and colour within the allowed values, including stat reductions.
+
+The founder's name, stats, sprite and colour are saved locally. If the page is restarted, the creation screen defaults back to that founder instead of starting from scratch.
+
+Every Otto born after the founder gets a new generated name. Names avoid duplicates in the colony when possible. If two Ottos end up with the same name, storage and the daily log show **Name 2**, **Name 3**, and so on, ordered by their birth number. The actual birth number (**#7**) appears only on the stat card, so gaps from dead Ottos stay visible.
+
 ## Daily log
 
 When a day ends, the day transition plays and then a large **DAY N LOG** card appears during the pause. It covers this phone's colony and the fights it took part in:
