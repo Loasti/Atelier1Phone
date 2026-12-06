@@ -536,8 +536,7 @@ function placementWindowOpen() {
   );
 }
 
-// Auto-skip makes the pause disappear instantly, so placements need to be
-// queued for the next pause when nobody will be holding it open.
+// Auto-skip lets every active player cast their pause vote automatically.
 function allAutoSkip() {
   const ids = playerIds();
   if (!ids.length) return false;
@@ -677,6 +676,9 @@ function updateSharedDayClock(dt) {
     lastSyncedElapsed = dayClock;
     lastElapsedAt = now;
     processColonyDayEnd(endedDay);
+    // Auto-skip can close the pause before a slower phone sees it. Place this
+    // phone's queued Otto on the day change instead, so it is never lost.
+    if (placementQueued) commitQueuedPlacement();
   }
 
   if (paused || sharedPaused || introActive) {
@@ -737,6 +739,7 @@ function updateSharedDayClock(dt) {
       paused = true;
       wasPausedForClock = true;
       processColonyDayEnd(prevDay);
+      if (placementQueued) commitQueuedPlacement();
     }
   } else {
     if (
@@ -4490,8 +4493,7 @@ function drawAllocationScreen() {
   const confirmW = totalW - randomizeW - gap;
   const ready = allocationRemaining === 0;
   const windowOpen = placementWindowOpen();
-  const canQueue = !windowOpen && allAutoSkip();
-  const canConfirm = ready && (windowOpen || canQueue);
+  const canConfirm = ready;
 
   allocationRandomizeHit = {
     x: randomizeX,
@@ -4529,9 +4531,7 @@ function drawAllocationScreen() {
     ? `SPEND ${allocationRemaining} POINTS`
     : windowOpen
     ? 'CONFIRM & PLACE'
-    : canQueue
-    ? 'QUEUE PLACEMENT'
-    : 'WAIT FOR PAUSE';
+    : 'QUEUE PLACEMENT';
   text(confirmLabel, confirmX + confirmW / 2, by + confirmH / 2 + 1);
 
   pop();
@@ -4676,7 +4676,6 @@ function attemptPlacementAtScreen(sx, sy) {
   const spot = clampToField(f.x, f.y, margin);
 
   if (!placementWindowOpen()) {
-    if (!allAutoSkip()) return false;
     queuedPlacement = {
       x: spot.x,
       y: spot.y,
@@ -4839,7 +4838,6 @@ function drawPlacementPrompt() {
 
   const s = constrain(width * 0.031, 10, 16);
   const windowOpen = placementWindowOpen();
-  const canQueue = !windowOpen && allAutoSkip();
   const fieldReady = field.ok && fieldLock > 0.05;
 
   push();
@@ -4858,9 +4856,7 @@ function drawPlacementPrompt() {
     ? 'TAP TO START THE CAMERA'
     : !fieldReady
     ? 'SHOW THE CENTER ARUCO MARKER'
-    : !windowOpen && !canQueue
-    ? 'WAITING FOR PAUSE TO PLACE'
-    : !windowOpen && canQueue
+    : !windowOpen
     ? 'RELEASE TO QUEUE FOR NEXT PAUSE'
     : 'RELEASE INSIDE THE FIELD';
   text(sub, width / 2, height * 0.16 + s * 2.2);
@@ -5291,16 +5287,9 @@ function drawStorageDetail(
   drawStoragePill(contentX, by, bw, bh, 'BACK', true, [140, 230, 255]);
 
   const windowOpen = placementWindowOpen();
-  const canQueue = !windowOpen && allAutoSkip();
-  const canPlace = windowOpen || canQueue;
-  const placeLabel = windowOpen
-    ? 'PLACE OTTO'
-    : canQueue
-    ? 'QUEUE OTTO'
-    : 'WAIT FOR PAUSE';
-  storagePlaceHit = canPlace
-    ? { x: contentX + bw + gap, y: by, w: bw, h: bh }
-    : null;
+  const canPlace = true;
+  const placeLabel = windowOpen ? 'PLACE OTTO' : 'QUEUE OTTO';
+  storagePlaceHit = { x: contentX + bw + gap, y: by, w: bw, h: bh };
   drawStoragePill(
     contentX + bw + gap,
     by,
