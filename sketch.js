@@ -125,6 +125,8 @@ let ottos = [];
 let nextOttoId = 1;
 let ottoAssets = []; // { gif, layer, fills } for each sprite asset
 let fireFrames = []; // downscaled frames of OttoFire.gif
+let fireFrameDelays = [];
+let burnIcon = null; // cropped OttoBurnIcon.gif
 let logoImg = null;
 let field;
 let remote = new Map();
@@ -188,6 +190,7 @@ let devMode = false;
 let devHit = null;
 let spawnHit = null;
 let devHits = [];
+let mutationHits = [];
 let nextDevId = 1;
 let devPinOpen = false;
 let devPinEntry = '';
@@ -319,6 +322,7 @@ async function setup() {
   }
 
   fireFrames = await prepareFireFrames('OttoFire.gif');
+  burnIcon = await prepareBurnIcon('OttoBurnIcon.gif');
 
   resetTracking();
   loadStoredOttos();
@@ -755,6 +759,7 @@ function resetTracking() {
   devHit = null;
   spawnHit = null;
   devHits = [];
+  mutationHits = [];
   nextDevId = 1;
   devPinOpen = false;
   devPinEntry = '';
@@ -911,6 +916,25 @@ function hasBurns(o) {
   return !!(o && o.burns && Object.keys(o.burns).length > 0);
 }
 
+function burnStackCount(o) {
+  return o && o.burns ? Object.keys(o.burns).length : 0;
+}
+
+function burnRemainingFraction(o) {
+  if (!o || !o.burns) return 0;
+  let remaining = 0;
+  for (const burn of Object.values(o.burns)) {
+    const interval = burn.interval || 1;
+    remaining = Math.max(
+      remaining,
+      Math.max(0, (burn.ticks - 1) * interval + burn.timer)
+    );
+  }
+  const def = MUTATION_BY_KEY.fire && MUTATION_BY_KEY.fire.burnOnHit;
+  const total = def ? def.ticks * def.interval : 3;
+  return total > 0 ? constrain(remaining / total, 0, 1) : 0;
+}
+
 function rollMutations(parent) {
   const out = [];
   for (const def of MUTATIONS) {
@@ -1032,6 +1056,24 @@ function startExamine(target, kind = 'local') {
   examineLeaving = false;
 }
 
+function toggleExaminedMutation(key) {
+  if (!examineRef || !MUTATION_BY_KEY[key]) return;
+  const list = Array.isArray(examineRef.mutations)
+    ? examineRef.mutations.slice()
+    : [];
+  const at = list.indexOf(key);
+  if (at >= 0) list.splice(at, 1);
+  else list.push(key);
+  examineRef.mutations = normalizeMutations(list);
+  if (examineSnapshot) {
+    examineSnapshot.mutations = examineRef.mutations.slice();
+  }
+  if (examineClone) {
+    examineClone.mutations = examineRef.mutations.slice();
+  }
+  if (examineKind === 'local') syncMe();
+}
+
 function spawnDevEnemy() {
   if (shareConnected) return;
   const n = nextDevId++;
@@ -1146,6 +1188,7 @@ function drawExamineClone() {
 
 function drawStatsCard() {
   devHits = [];
+  mutationHits = [];
   storeHit = null;
   if (!examineClone || examineT < 0.15) return;
   const ref = examineRef;
@@ -1177,7 +1220,9 @@ function drawStatsCard() {
 
   const s = constrain(width * 0.031, 10, 16);
   const cardW = editable ? s * 18 : s * 15.5;
-  const cardH = editable ? s * 12.5 : canStore ? s * 14 : s * 11;
+  const mutationToolsH = devMode ? s * 1.8 : 0;
+  const cardH =
+    (editable ? s * 12.5 : canStore ? s * 14 : s * 11) + mutationToolsH;
   let cardX = examineClone.x - cardW - s * 3;
   let cardY = examineClone.y - cardH * 0.55;
   cardX = constrain(cardX, 12, width - cardW - 12);
@@ -1230,11 +1275,43 @@ function drawStatsCard() {
   }
   textAlign(LEFT, TOP);
 
+  if (devMode) {
+    const rowY = cardY + 7 + s * 1.05;
+    fill(150, 200, 225, 190);
+    textAlign(LEFT, CENTER);
+    textSize(s * 0.5);
+    text('GIVE MUTATION', cardX + 10, rowY + s * 0.55);
+
+    let mx = cardX + cardW - 10;
+    for (let i = MUTATIONS.length - 1; i >= 0; i--) {
+      const def = MUTATIONS[i];
+      textSize(s * 0.5);
+      const bw = textWidth(def.label) + 14;
+      const bh = s * 1.15;
+      const bx = mx - bw;
+      const by = rowY;
+      const active = mutations.includes(def.key);
+      noFill();
+      stroke(
+        active ? color(126, 255, 190, 180) : color(255, 200, 110, 120)
+      );
+      strokeWeight(1);
+      rect(bx, by, bw, bh, bh / 2);
+      noStroke();
+      fill(active ? color(126, 255, 190, 225) : color(255, 220, 150, 210));
+      textAlign(CENTER, CENTER);
+      text(def.label, bx + bw / 2, by + bh / 2 + 1);
+      mutationHits.push({ x: bx, y: by, w: bw, h: bh, key: def.key });
+      mx = bx - 6;
+    }
+    textAlign(LEFT, TOP);
+  }
+
   if (editable) {
     const keys = ['attack', 'speed', 'size', 'sight', 'aggression', 'hp'];
     const labels = ['ATTACK', 'SPEED', 'SIZE', 'SIGHT', 'AGGRO', 'HP'];
     const rowH = s * 1.22;
-    const firstY = cardY + s * 1.7;
+    const firstY = cardY + s * 1.7 + mutationToolsH;
     for (let i = 0; i < keys.length; i++) {
       const key = keys[i];
       const y = firstY + i * rowH;
@@ -1292,7 +1369,7 @@ function drawStatsCard() {
 
     textSize(s * 0.62);
     for (let i = 0; i < rows.length; i++) {
-      const y = cardY + 7 + s * 1.5 + i * s * 1.0;
+      const y = cardY + 7 + s * 1.5 + mutationToolsH + i * s * 1.0;
       fill(150, 200, 225, 190);
       textAlign(LEFT, TOP);
       text(rows[i][0], cardX + 10, y);
@@ -1403,6 +1480,7 @@ function draw() {
   drawColonyRings();
   drawRemoteOttos();
   drawLocalOttos();
+  drawBurnIndicators();
   drawExamineClone();
   drawStatsCard();
   drawHud();
@@ -2342,7 +2420,11 @@ function burnPulse() {
 
 function clearStatusEffects() {
   for (const o of ottos) o.burns = {};
-  for (const r of remote.values()) r.burning = false;
+  for (const r of remote.values()) {
+    r.burning = false;
+    r.burnStacks = 0;
+    r.burnFraction = 0;
+  }
 }
 
 function receiveIncomingAttack(o) {
@@ -2536,6 +2618,8 @@ function syncMe() {
       mode: o.mode,
       mutations: Array.isArray(o.mutations) ? o.mutations.slice() : [],
       burning: hasBurns(o),
+      burnStacks: burnStackCount(o),
+      burnFraction: Math.round(burnRemainingFraction(o) * 100) / 100,
       targetId:
         o.target && o.target.foe ? o.target.foe.id : null,
     });
@@ -2586,6 +2670,8 @@ function updateRemote(dt) {
             mode: 'wander',
             mutations: [],
             burning: false,
+            burnStacks: 0,
+            burnFraction: 0,
             targetId: null,
             credited: false,
             deadTime: 0,
@@ -2611,6 +2697,8 @@ function updateRemote(dt) {
         r.mode = typeof data.mode === 'string' ? data.mode : 'wander';
         r.mutations = normalizeMutations(data.mutations);
         r.burning = data.burning === true;
+        r.burnStacks = Math.max(0, Math.round(numberOr(data.burnStacks, 0)));
+        r.burnFraction = constrain(numberOr(data.burnFraction, 0), 0, 1);
         r.targetId =
           typeof data.targetId === 'string' ? data.targetId : null;
 
@@ -4575,38 +4663,163 @@ function randomAvailableColorIndex() {
 }
 
 async function prepareFireFrames(src) {
-  const img = new Image();
-  img.style.position = 'fixed';
-  img.style.left = '-10000px';
-  img.style.width = '1px';
-  img.style.height = '1px';
-  document.body.appendChild(img);
+  if (typeof GifReader === 'function') {
+    try {
+      const response = await fetch(src);
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      const reader = new GifReader(bytes);
+      const width = reader.width;
+      const height = reader.height;
+      const pixels = new Uint8ClampedArray(width * height * 4);
+      const outW = 360;
+      const outH = 360;
+      const frames = [];
+      const delays = [];
 
+      for (let i = 0; i < reader.numFrames(); i++) {
+        reader.decodeAndBlitFrameRGBA(i, pixels);
+        const canvas = document.createElement('canvas');
+        canvas.width = outW;
+        canvas.height = outH;
+        const ctx = canvas.getContext('2d');
+        const imageData = ctx.createImageData(outW, outH);
+        for (let y = 0; y < outH; y++) {
+          const sy = Math.min(
+            height - 1,
+            Math.floor(((y + 0.5) * height) / outH)
+          );
+          for (let x = 0; x < outW; x++) {
+            const sx = Math.min(
+              width - 1,
+              Math.floor(((x + 0.5) * width) / outW)
+            );
+            const si = (sy * width + sx) * 4;
+            const di = (y * outW + x) * 4;
+            imageData.data[di] = pixels[si];
+            imageData.data[di + 1] = pixels[si + 1];
+            imageData.data[di + 2] = pixels[si + 2];
+            imageData.data[di + 3] = pixels[si + 3];
+          }
+        }
+        ctx.putImageData(imageData, 0, 0);
+        frames.push(canvas);
+        const info = reader.frameInfo(i);
+        delays.push(Math.max(40, (info.delay || 10) * 10));
+      }
+
+      fireFrameDelays = delays;
+      return frames;
+    } catch (e) {
+      console.warn('Could not decode OttoFire.gif frames, using fallback', e);
+    }
+  }
+
+  return prepareFireFramesFallback(src);
+}
+
+async function prepareFireFramesFallback(src) {
+  try {
+    const gif = await loadImage(src);
+    const props = gif.gifProperties;
+    if (!props || !Array.isArray(props.frames)) return [];
+
+    const frames = [];
+    const delays = [];
+    for (const frame of props.frames) {
+      const image = frame.image;
+      if (!image || !image.data || !image.width || !image.height) continue;
+
+      const outW = 360;
+      const outH = 360;
+      const canvas = document.createElement('canvas');
+      canvas.width = outW;
+      canvas.height = outH;
+      const ctx = canvas.getContext('2d');
+      const imageData = ctx.createImageData(outW, outH);
+      for (let y = 0; y < outH; y++) {
+        const sy = Math.min(
+          image.height - 1,
+          Math.floor(((y + 0.5) * image.height) / outH)
+        );
+        for (let x = 0; x < outW; x++) {
+          const sx = Math.min(
+            image.width - 1,
+            Math.floor(((x + 0.5) * image.width) / outW)
+          );
+          const si = (sy * image.width + sx) * 4;
+          const di = (y * outW + x) * 4;
+          imageData.data[di] = image.data[si];
+          imageData.data[di + 1] = image.data[si + 1];
+          imageData.data[di + 2] = image.data[si + 2];
+          imageData.data[di + 3] = image.data[si + 3];
+        }
+      }
+      ctx.putImageData(imageData, 0, 0);
+      frames.push(canvas);
+      delays.push(Math.max(40, frame.delay || 100));
+    }
+    fireFrameDelays = delays;
+    return frames;
+  } catch (e) {
+    console.warn('Could not load OttoFire.gif', e);
+    return [];
+  }
+}
+
+async function prepareBurnIcon(src) {
+  const img = new Image();
   try {
     await new Promise((resolve, reject) => {
       img.onload = resolve;
       img.onerror = reject;
       img.src = src;
     });
-
-    // OttoFire.gif is very large. Sample a handful of animation frames into
-    // small canvases and discard the source instead of keeping huge raw frames.
-    const frames = [];
-    for (let i = 0; i < 5; i++) {
-      const canvas = document.createElement('canvas');
-      canvas.width = 360;
-      canvas.height = 360;
-      canvas.getContext('2d').drawImage(img, 0, 0, 360, 360);
-      frames.push(canvas);
-      await new Promise((resolve) => setTimeout(resolve, 140));
-    }
-    return frames;
   } catch (e) {
-    console.warn('Could not load OttoFire.gif', e);
-    return [];
-  } finally {
-    document.body.removeChild(img);
+    console.warn('Could not load OttoBurnIcon.gif', e);
+    return null;
   }
+
+  const source = document.createElement('canvas');
+  source.width = 360;
+  source.height = 360;
+  const sctx = source.getContext('2d');
+  sctx.drawImage(img, 0, 0, 360, 360);
+
+  const data = sctx.getImageData(0, 0, 360, 360).data;
+  let minX = 360;
+  let minY = 360;
+  let maxX = -1;
+  let maxY = -1;
+  for (let y = 0; y < 360; y++) {
+    for (let x = 0; x < 360; x++) {
+      if (data[(y * 360 + x) * 4 + 3] <= 10) continue;
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+  }
+  if (maxX < minX || maxY < minY) return null;
+
+  const pad = 2;
+  const canvas = document.createElement('canvas');
+  canvas.width = maxX - minX + 1 + pad * 2;
+  canvas.height = maxY - minY + 1 + pad * 2;
+  canvas
+    .getContext('2d')
+    .drawImage(
+      source,
+      minX - pad,
+      minY - pad,
+      canvas.width,
+      canvas.height,
+      0,
+      0,
+      canvas.width,
+      canvas.height
+    );
+  return canvas;
 }
 
 // The Otto sprites are line art: the body is transparent. Tinting with
@@ -4894,7 +5107,21 @@ function drawRemoteOttos() {
 
 function currentFireFrame() {
   if (!fireFrames.length) return null;
-  return fireFrames[Math.floor(millis() / 130) % fireFrames.length];
+
+  const hasDelays = fireFrameDelays.length === fireFrames.length;
+  let total = 0;
+  for (let i = 0; i < fireFrames.length; i++) {
+    total += hasDelays ? fireFrameDelays[i] : 100;
+  }
+  if (total <= 0) return fireFrames[0];
+
+  let t = millis() % total;
+  for (let i = 0; i < fireFrames.length; i++) {
+    const delay = hasDelays ? fireFrameDelays[i] : 100;
+    if (t < delay) return fireFrames[i];
+    t -= delay;
+  }
+  return fireFrames[fireFrames.length - 1];
 }
 
 function drawFireOverlay(ctx, x, y, w, h) {
@@ -4909,6 +5136,81 @@ function drawFireOverlay(ctx, x, y, w, h) {
     360 * sx,
     360 * sy
   );
+}
+
+function drawBurnIndicator(x, groundY, h, stacks, fraction) {
+  if (!burnIcon || stacks <= 0) return;
+
+  const iconH = constrain(h * 0.26, 14, 30);
+  const iconW = iconH * (burnIcon.width / burnIcon.height);
+  const barH = Math.max(2, iconH * 0.12);
+  const barW = Math.max(18, iconW * 1.5);
+  const barY = groundY - h - 6 - barH;
+  const iconBottom = barY - 2;
+  const iconTop = iconBottom - iconH;
+  const stackSize = constrain(iconH * 0.55, 8, 14);
+  const ctx = drawingContext;
+
+  textAlign(CENTER, BOTTOM);
+  textSize(stackSize);
+  fill(0, 0, 0, 180);
+  text(String(stacks), x + 1, iconTop - 1);
+  fill(255, 235, 225, 245);
+  text(String(stacks), x, iconTop - 2);
+
+  if (burnIcon) {
+    ctx.drawImage(burnIcon, x - iconW / 2, iconTop, iconW, iconH);
+  }
+
+  ctx.save();
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.65)';
+  ctx.fillRect(x - barW / 2 - 1, barY - 1, barW + 2, barH + 2);
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.18)';
+  ctx.fillRect(x - barW / 2, barY, barW, barH);
+  ctx.fillStyle = 'rgba(255, 110, 70, 0.95)';
+  ctx.fillRect(
+    x - barW / 2,
+    barY,
+    barW * constrain(fraction, 0, 1),
+    barH
+  );
+  ctx.restore();
+}
+
+function drawBurnIndicators() {
+  if (!field.ok || fieldLock < 0.01) return;
+
+  for (const o of ottos) {
+    if (o === examineRef || o.dead || !hasBurns(o)) continue;
+    const alpha = fieldLock * o.spawn;
+    if (alpha < 0.01) continue;
+    const p = fieldToScreen(o.pos.x, o.pos.y);
+    const scale = fieldScreenScale(o.pos.x, o.pos.y);
+    const h =
+      OTTO_UNITS_TALL * o.stats.size * scale.avg * (1 + o.pop * 0.1);
+    drawBurnIndicator(
+      p.x,
+      p.y,
+      h,
+      burnStackCount(o),
+      burnRemainingFraction(o)
+    );
+  }
+
+  for (const r of remote.values()) {
+    if (r === examineRef || r.lock <= 0.01) continue;
+    if (!r.burning || r.hp <= 0) continue;
+    const p = fieldToScreen(r.x, r.y);
+    const scale = fieldScreenScale(r.x, r.y);
+    const h = OTTO_UNITS_TALL * r.size * scale.avg;
+    drawBurnIndicator(
+      p.x,
+      p.y,
+      h,
+      Math.max(1, r.burnStacks || 0),
+      r.burnFraction == null ? 0 : r.burnFraction
+    );
+  }
 }
 
 function drawOttoPreview(cx, groundY, h, color, asset, fire = false) {
@@ -4958,8 +5260,10 @@ function drawOttoPreview(cx, groundY, h, color, asset, fire = false) {
     lc.restore();
   }
 
+  if (fire) {
+    drawFireOverlay(ctx, cx - w / 2, groundY - h, w, h);
+  }
   ctx.drawImage(art.layer.canvas, cx - w / 2, groundY - h, w, h);
-  if (fire) drawFireOverlay(ctx, cx - w / 2, groundY - h, w, h);
 }
 
 function drawOttoAt(
@@ -5034,8 +5338,8 @@ function drawOttoAt(
   ctx.translate(cx, groundY);
   ctx.rotate(tilt);
   ctx.scale(facing, 1);
-  ctx.drawImage(art.layer.canvas, -w / 2, -h, w, h);
   if (fire) drawFireOverlay(ctx, -w / 2, -h, w, h);
+  ctx.drawImage(art.layer.canvas, -w / 2, -h, w, h);
 
   // Small health bar above a damaged Otto.
   if (hpFrac < 0.999 && alpha > 0.03) {
@@ -6073,6 +6377,14 @@ function mousePressed() {
     if (storeHit && hitRect(storeHit, mouseX, mouseY)) {
       if (examineKind === 'local') storeOtto(examineRef);
       return false;
+    }
+    if (devMode) {
+      for (const h of mutationHits) {
+        if (hitRect(h, mouseX, mouseY)) {
+          toggleExaminedMutation(h.key);
+          return false;
+        }
+      }
     }
     if (devMode && !shareConnected) {
       for (const h of devHits) {
