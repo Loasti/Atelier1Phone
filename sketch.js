@@ -163,6 +163,23 @@ let pauseAllHit = null;
 let resetLobbyHit = null;
 let resetLobbyArmedUntil = 0;
 let lastLobbyResetId = 0;
+let dayLog = [];
+let dayLogCounts = {
+  born: 0,
+  starved: 0,
+  killed: 0,
+  lost: 0,
+  burns: 0,
+  mutations: 0,
+};
+let dayLogSnapshot = null;
+let dayLogDismissed = false;
+let dayLogHit = null;
+let dayLogCloseHit = null;
+let dayLogScroll = 0;
+let dayLogScrollMax = 0;
+let dayLogView = null;
+let dayLogDrag = null;
 let panel = { open: false, rows: [], drag: null };
 
 // Pause state. Solo toggles locally; multiplayer waits for every connected
@@ -532,6 +549,10 @@ function finishPauseVote(p) {
   const startLobby = !!p.initial && !shared.started;
   paused = false;
   localReady = false;
+  dayLogSnapshot = null;
+  dayLogDismissed = false;
+  dayLogScroll = 0;
+  dayLogDrag = null;
 
   if (startLobby) {
     shared.dayIntro = {
@@ -621,11 +642,12 @@ function updateSharedDayClock(dt) {
   // Adopt a day change from the room, and run this colony's end-of-day work
   // exactly once for that shared day.
   if (typeof shared.day === 'number' && shared.day !== dayNumber) {
+    const endedDay = dayNumber;
     dayNumber = shared.day;
     dayClock = typeof shared.dayElapsed === 'number' ? shared.dayElapsed : 0;
     lastSyncedElapsed = dayClock;
     lastElapsedAt = now;
-    processColonyDayEnd();
+    processColonyDayEnd(endedDay);
   }
 
   if (paused || sharedPaused || introActive) {
@@ -685,7 +707,7 @@ function updateSharedDayClock(dt) {
       lastElapsedAt = now;
       paused = true;
       wasPausedForClock = true;
-      processColonyDayEnd();
+      processColonyDayEnd(prevDay);
     }
   } else {
     if (
@@ -746,6 +768,11 @@ function resetTracking() {
   paused = false;
   pauseDay = 0;
   localReady = false;
+  dayLogSnapshot = null;
+  dayLogDismissed = false;
+  dayLogScroll = 0;
+  dayLogDrag = null;
+  resetDayLog();
   dayIntroVisible = null;
   dayIntroLocalStart = 0;
   seenDayIntroToken = null;
@@ -961,6 +988,52 @@ function mutateStats(parent) {
     out[key] = constrain(v, def.min, def.max);
   }
   return out;
+}
+
+// ------------------------------------------------------------- daily log
+
+function resetDayLog() {
+  dayLog = [];
+  dayLogCounts = {
+    born: 0,
+    starved: 0,
+    killed: 0,
+    lost: 0,
+    burns: 0,
+    mutations: 0,
+  };
+}
+
+// Local Ottos are "OTTO 4"; peers arrive as "client#4" and read as "RIVAL 4".
+function dayLogOttoName(id, local = true) {
+  if (local) return 'OTTO ' + id;
+  const tail = String(id == null ? '?' : id).split('#').pop();
+  return 'RIVAL ' + tail;
+}
+
+function logDayEvent(text, tone = 'note', countKey = null) {
+  dayLog.push({ text, tone });
+  if (dayLog.length > 80) dayLog.shift();
+  if (countKey && dayLogCounts[countKey] != null) {
+    dayLogCounts[countKey] += 1;
+  }
+}
+
+function buildDayLogSnapshot(endedDay, showEmpty = false) {
+  const total = Object.values(dayLogCounts).reduce((a, b) => a + b, 0);
+  if (!showEmpty && !dayLog.length && total === 0) {
+    dayLogSnapshot = null;
+  } else {
+    dayLogSnapshot = {
+      day: endedDay,
+      entries: dayLog.slice(),
+      counts: { ...dayLogCounts },
+    };
+  }
+  dayLogDismissed = false;
+  dayLogScroll = 0;
+  dayLogDrag = null;
+  resetDayLog();
 }
 
 // --------------------------------------------------------------- examine view
@@ -1430,6 +1503,7 @@ function draw() {
     drawLobbyOverlays();
     drawPlacementPrompt();
     drawDayIntro();
+    drawDayLog();
     drawFullscreenButton();
     drawDevPinOverlay();
     return;
@@ -1506,6 +1580,7 @@ function draw() {
   if (shareConnected) drawPauseOverlay();
   drawPlacementPrompt();
   drawDayIntro();
+  drawDayLog();
   drawFullscreenButton();
   drawDevPinOverlay();
 }
@@ -1900,9 +1975,10 @@ function updateBehaviour(dt, sync = true) {
 
 // Colony-only end-of-day work. In a shared room every phone runs this once
 // when the shared day advances; the day counter itself is shared.
-function processColonyDayEnd() {
+function processColonyDayEnd(endedDay = dayNumber) {
   clearStatusEffects();
   const parents = [];
+  const colonyWasPresent = ottos.length > 0;
 
   // Any Otto that did not eat its daily requirement starves and is removed.
   // Survivors at two days' food become parents; the rest simply carry on.
@@ -1914,10 +1990,19 @@ function processColonyDayEnd() {
       o.hp = 0;
       o.dead = true;
       ottos.splice(i, 1);
+      logDayEvent(
+        `${dayLogOttoName(o.id)} starved`,
+        'bad',
+        'starved'
+      );
       continue;
     }
     if (o.energy >= need * ENERGY_STORE_MULT) parents.push(o);
   }
+
+  // Close the book on the day that just ended, then start a fresh log. Births
+  // happen after this point, so they belong to the new day.
+  buildDayLogSnapshot(endedDay, colonyWasPresent);
 
   const before = ottos.length;
   for (const parent of parents) reproduce(parent);
@@ -1944,7 +2029,7 @@ function processColonyDayEnd() {
 
 // Solo day end: colony work plus the local day/pause transition.
 function endOfDay() {
-  processColonyDayEnd();
+  processColonyDayEnd(dayNumber);
   dayNumber += 1;
   localFood = {};
   paused = true;
@@ -1973,6 +2058,17 @@ function reproduce(parent) {
   child.mutations = rollMutations(parent);
   parent.pop = 1;
   ottos.push(child);
+
+  logDayEvent(`${dayLogOttoName(child.id)} born`, 'good', 'born');
+  for (const key of child.mutations) {
+    const def = MUTATION_BY_KEY[key];
+    if (!def) continue;
+    logDayEvent(
+      `${dayLogOttoName(child.id)} mutated: ${def.label}`,
+      'mut',
+      'mutations'
+    );
+  }
 }
 
 // Sprites are nearly three field units wide, so a newborn at the parent's
@@ -2386,8 +2482,9 @@ function markOttoDead(o) {
 // so a 5x day cannot turn it into per-frame damage.
 function applyBurn(o, sourceId, attackDamage) {
   const def = MUTATION_BY_KEY.fire && MUTATION_BY_KEY.fire.burnOnHit;
-  if (!def || !o || o.dead) return;
+  if (!def || !o || o.dead) return false;
   if (!o.burns) o.burns = {};
+  const fresh = !o.burns[sourceId];
   const burn = o.burns[sourceId] || { ticks: 0, timer: 0, damage: 0 };
   burn.ticks = def.ticks;
   burn.timer = def.interval;
@@ -2395,6 +2492,7 @@ function applyBurn(o, sourceId, attackDamage) {
   burn.damage = attackDamage * def.fraction;
   o.burns[sourceId] = burn;
   o.pop = 1;
+  return fresh;
 }
 
 function updateBurns(o, dt) {
@@ -2407,7 +2505,14 @@ function updateBurns(o, dt) {
       burn.ticks -= 1;
       burn.timer += burn.interval || 1;
       o.pop = 1;
-      if (o.hp <= 0) markOttoDead(o);
+      if (o.hp <= 0) {
+        markOttoDead(o);
+        logDayEvent(
+          `${dayLogOttoName(o.id)} burned out`,
+          'bad',
+          'lost'
+        );
+      }
     }
     if (burn.ticks <= 0 || o.dead) delete o.burns[sourceId];
   }
@@ -2461,8 +2566,19 @@ function receiveIncomingAttack(o) {
   o.pop = 1;
   if (o.hp <= 0) {
     markOttoDead(o);
+    logDayEvent(
+      `${dayLogOttoName(o.id)} was killed by ${dayLogOttoName(attacker.id, false)}`,
+      'bad',
+      'lost'
+    );
   } else if (hasMutation(attacker, 'fire')) {
-    applyBurn(o, attacker.id, hitDamage);
+    if (applyBurn(o, attacker.id, hitDamage)) {
+      logDayEvent(
+        `${dayLogOttoName(o.id)} was set ablaze`,
+        'warn',
+        'burns'
+      );
+    }
   }
 }
 
@@ -2482,8 +2598,23 @@ function fightIfTouching(o) {
   if (foe.dev) {
     o.hp = Math.max(0, o.hp - Math.max(1, foe.attack));
     foe.hp = Math.max(0, foe.hp - Math.max(1, o.stats.attack));
-    if (foe.hp <= 0) foe.deadTime = 0;
-    if (o.hp <= 0) markOttoDead(o);
+    if (foe.hp <= 0 && !foe.loggedDeath) {
+      foe.loggedDeath = true;
+      foe.deadTime = 0;
+      logDayEvent(
+        `${dayLogOttoName(o.id)} killed ${dayLogOttoName(foe.id, false)}`,
+        'good',
+        'killed'
+      );
+    }
+    if (o.hp <= 0) {
+      markOttoDead(o);
+      logDayEvent(
+        `${dayLogOttoName(o.id)} was killed by ${dayLogOttoName(foe.id, false)}`,
+        'bad',
+        'lost'
+      );
+    }
   }
 
   // Resolve to the standoff edge plus a small knockback. Both phones run the
@@ -2841,6 +2972,11 @@ function awardKill(foe) {
   victor.energy += Math.max(0, numberOr(foe.size, 1)) * 100;
   healOtto(victor);
   victor.pop = 1;
+  logDayEvent(
+    `${dayLogOttoName(victor.id)} killed ${dayLogOttoName(foe.id, false)}`,
+    'good',
+    'killed'
+  );
 }
 
 function numberOr(v, fallback) {
@@ -3030,6 +3166,203 @@ function drawPauseOverlay() {
     yesHit = null;
   }
 
+  pop();
+}
+
+// --------------------------------------------------------------- day log ui
+
+function dayLogVisible() {
+  return !!(
+    dayLogSnapshot &&
+    paused &&
+    !dayIntroActive() &&
+    !dayLogDismissed &&
+    !allocationActive &&
+    !storageOpen &&
+    !placementActive &&
+    !colonyLost &&
+    !examineClone
+  );
+}
+
+function fitLogText(str, maxW) {
+  if (textWidth(str) <= maxW) return str;
+  let out = str;
+  while (out.length > 3 && textWidth(out + '...') > maxW) {
+    out = out.slice(0, -1);
+  }
+  return out + '...';
+}
+
+function drawDayLog() {
+  dayLogHit = null;
+  dayLogCloseHit = null;
+  dayLogView = null;
+  dayLogScrollMax = 0;
+  if (!dayLogVisible()) return;
+
+  const snap = dayLogSnapshot;
+  const counts = snap.counts || {};
+  const s = constrain(width * 0.031, 10, 16);
+  const pad = s * 1.2;
+  const cardW = Math.min(width - 24, s * 38);
+  const cardX = (width - cardW) / 2;
+
+  const chips = [];
+  if (counts.born) chips.push(`${counts.born} BORN`);
+  if (counts.starved) chips.push(`${counts.starved} STARVED`);
+  if (counts.killed) chips.push(`${counts.killed} KILLED`);
+  if (counts.lost) chips.push(`${counts.lost} LOST`);
+  if (counts.burns) chips.push(`${counts.burns} BURNED`);
+  if (counts.mutations) chips.push(`${counts.mutations} MUTATED`);
+  const summaryRows = [];
+  for (let i = 0; i < chips.length; i += 3) {
+    summaryRows.push(chips.slice(i, i + 3).join('  ·  '));
+  }
+  if (!summaryRows.length) summaryRows.push('A QUIET DAY');
+
+  const entries = snap.entries;
+  const lineH = s * 1.45;
+  const entrySize = s * 0.8;
+  const closeH = s * 1.6;
+  const footerH = closeH + s * 0.8;
+  const headerH = s * 1.55 + s * 0.55;
+  const summaryH = summaryRows.length * s * 1.05 + s * 0.3;
+  const dividerH = s * 0.9;
+  const contentH = entries.length * lineH;
+
+  // Leave the top-right pause/vote card uncovered.
+  const top = 150;
+  const availableH = Math.max(s * 20, height - top - 16);
+  const desiredH =
+    pad * 2 + headerH + summaryH + dividerH + contentH + footerH;
+  const cardH = Math.min(availableH, Math.max(s * 24, desiredH));
+  const cardY = top + Math.max(0, (availableH - cardH) / 2);
+
+  push();
+  noStroke();
+  fill(4, 10, 16, 198);
+  rect(cardX, cardY, cardW, cardH, 14);
+  stroke(126, 255, 190, 135);
+  strokeWeight(1);
+  noFill();
+  rect(cardX, cardY, cardW, cardH, 14);
+  noStroke();
+
+  const left = cardX + pad;
+  const innerW = cardW - pad * 2;
+  let y = cardY + pad;
+
+  textAlign(LEFT, TOP);
+  fill(240, 252, 255, 240);
+  textSize(s * 1.25);
+  text(`DAY ${snap.day} LOG`, left, y);
+  y += headerH;
+
+  fill(150, 205, 225, 205);
+  textSize(s * 0.62);
+  for (const row of summaryRows) {
+    text(fitLogText(row, innerW), left, y);
+    y += s * 1.05;
+  }
+
+  y += s * 0.3;
+  stroke(140, 230, 255, 60);
+  strokeWeight(1);
+  line(left, y, left + innerW, y);
+  noStroke();
+  y += s * 0.6;
+
+  const footerBottom = cardY + cardH - pad;
+  const closeY = footerBottom - closeH;
+  const footerLineY = closeY - s * 0.4;
+  const viewY = y;
+  const viewH = Math.max(lineH, footerLineY - s * 0.3 - viewY);
+
+  const scrollable = contentH > viewH + 0.5;
+  const scrollbarW = s * 0.35;
+  const textW = innerW - (scrollable ? scrollbarW + s * 0.8 : 0);
+  const maxScroll = Math.max(0, contentH - viewH);
+  dayLogScrollMax = maxScroll;
+  dayLogScroll = constrain(dayLogScroll, 0, maxScroll);
+  dayLogView = { x: left, y: viewY, w: innerW, h: viewH };
+
+  const tones = {
+    good: [126, 255, 190],
+    bad: [255, 132, 132],
+    warn: [255, 185, 100],
+    mut: [255, 145, 90],
+    note: [205, 228, 242],
+  };
+
+  if (entries.length) {
+    const ctx = drawingContext;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(left, viewY, innerW, viewH);
+    ctx.clip();
+    textSize(entrySize);
+    let ey = viewY - dayLogScroll;
+    for (const entry of entries) {
+      if (ey + lineH >= viewY && ey <= viewY + viewH) {
+        const tone = tones[entry.tone] || tones.note;
+        fill(tone[0], tone[1], tone[2], 225);
+        text(fitLogText('- ' + entry.text, textW), left, ey);
+      }
+      ey += lineH;
+    }
+    ctx.restore();
+  } else {
+    fill(150, 195, 215, 150);
+    textAlign(CENTER, CENTER);
+    textSize(s * 0.8);
+    text('NOTHING ELSE HAPPENED', left + innerW / 2, viewY + viewH / 2);
+    textAlign(LEFT, TOP);
+  }
+
+  if (scrollable) {
+    const sbX = left + innerW - scrollbarW;
+    fill(255, 255, 255, 30);
+    rect(sbX, viewY, scrollbarW, viewH, scrollbarW / 2);
+    const thumbH = Math.max(s * 1.8, viewH * (viewH / contentH));
+    const travel = viewH - thumbH;
+    const thumbY =
+      viewY + travel * (maxScroll > 0 ? dayLogScroll / maxScroll : 0);
+    fill(126, 255, 190, 175);
+    rect(sbX, thumbY, scrollbarW, thumbH, scrollbarW / 2);
+  }
+
+  stroke(140, 230, 255, 55);
+  strokeWeight(1);
+  line(left, footerLineY, left + innerW, footerLineY);
+  noStroke();
+
+  if (scrollable) {
+    fill(150, 195, 215, 170);
+    textAlign(LEFT, CENTER);
+    textSize(s * 0.6);
+    text('DRAG TO SCROLL', left, closeY + closeH / 2 + 1);
+    textAlign(LEFT, TOP);
+  }
+
+  const bw = s * 4.2;
+  const bh = closeH;
+  const bx = left + innerW - bw;
+  const by = closeY;
+  dayLogCloseHit = { x: bx, y: by, w: bw, h: bh };
+
+  noFill();
+  stroke(140, 230, 255, 120);
+  strokeWeight(1);
+  rect(bx, by, bw, bh, bh / 2);
+  noStroke();
+  fill(190, 235, 250, 225);
+  textAlign(CENTER, CENTER);
+  textSize(s * 0.66);
+  text('CLOSE', bx + bw / 2, by + bh / 2 + 1);
+  textAlign(LEFT, TOP);
+
+  dayLogHit = { x: cardX, y: cardY, w: cardW, h: cardH };
   pop();
 }
 
@@ -5606,6 +5939,11 @@ function applyLobbyReset() {
   paused = false;
   pauseDay = 0;
   localReady = false;
+  dayLogSnapshot = null;
+  dayLogDismissed = false;
+  dayLogScroll = 0;
+  dayLogDrag = null;
+  resetDayLog();
   dayIntroVisible = null;
   dayIntroLocalStart = 0;
   seenDayIntroToken = null;
@@ -6320,6 +6658,19 @@ function mousePressed() {
     return false;
   }
 
+  if (dayLogVisible()) {
+    if (hitRect(dayLogCloseHit, mouseX, mouseY)) {
+      dayLogDismissed = true;
+      dayLogDrag = null;
+      return false;
+    }
+    if (hitRect(dayLogView, mouseX, mouseY)) {
+      dayLogDrag = { startY: mouseY, startScroll: dayLogScroll };
+      return false;
+    }
+    if (hitRect(dayLogHit, mouseX, mouseY)) return false;
+  }
+
   // The pause vote stays available even over the lobby/fail screens.
   if (paused && hitRect(yesHit, mouseX, mouseY)) {
     castLocalYes();
@@ -6501,6 +6852,15 @@ function mousePressed() {
 }
 
 function mouseDragged() {
+  if (dayLogDrag && dayLogVisible()) {
+    dayLogScroll = constrain(
+      dayLogDrag.startScroll - (mouseY - dayLogDrag.startY),
+      0,
+      dayLogScrollMax
+    );
+    return false;
+  }
+
   if (placementActive && placementDragActive) {
     const now = millis();
     const dtMs = Math.max(8, now - placementDragLastAt);
@@ -6539,6 +6899,11 @@ function mouseDragged() {
 }
 
 function mouseReleased() {
+  if (dayLogDrag) {
+    dayLogDrag = null;
+    return false;
+  }
+
   if (placementActive && placementDragActive) {
     const pose = placementDragPose();
     placementDragActive = false;
@@ -6556,6 +6921,19 @@ function mouseReleased() {
   panel.drag = null;
   fieldSliderDrag = false;
   return false;
+}
+
+function mouseWheel(event) {
+  if (
+    dayLogVisible() &&
+    dayLogView &&
+    hitRect(dayLogView, mouseX, mouseY) &&
+    dayLogScrollMax > 0
+  ) {
+    dayLogScroll = constrain(dayLogScroll + event.deltaY, 0, dayLogScrollMax);
+    return false;
+  }
+  return true;
 }
 
 function keyPressed() {
@@ -6669,6 +7047,7 @@ function drawFullscreenButton() {
     placementQueued ||
     devPinOpen ||
     panel.open ||
+    dayLogVisible() ||
     !fullscreenAvailable()
   ) {
     return;

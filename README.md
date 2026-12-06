@@ -70,6 +70,16 @@ Newborn Ottos mutate every stat within **±50%** of the parent. Each newborn als
 
 Fire attacks apply a burn for **10% of the hit damage per simulation second for 3 ticks**. A new hit from the same Fire Otto refreshes and updates that stack; different Fire Ottos add their own separate stacks. Burned Ottos pulse red and show a stack counter, burn icon and timer bar above the unit. All status effects are cleared at the end of each day. Mutations persist in storage. In dev mode, the stat card also shows a **GIVE MUTATION** row for testing every mutation.
 
+## Daily log
+
+When a day ends, the day transition plays and then a large **DAY N LOG** card appears during the pause. It covers this phone's colony and the fights it took part in:
+
+- Short counts for births, starvation, kills, losses, burns and mutations.
+- The full event list, scrollable by dragging inside the card or using the mouse wheel.
+- A scrollbar and **DRAG TO SCROLL** hint appear when there are more events than fit.
+- The card is semi-transparent and stays until **CLOSE** is tapped or the day resumes. It leaves the pause vote visible, so players can vote while reading.
+- Only the current day is kept; the next day starts a fresh log.
+
 ## Tips for a good demo
 
 - Print the ArUco marker large enough to stay legible at the camera distance, and keep all four of its edges in view without glare.
