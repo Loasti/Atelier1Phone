@@ -68,9 +68,9 @@ Food lives in the shared room, so every phone sees the same pieces. Any phone to
 
 ## Mutations
 
-Newborn Ottos mutate every stat within **±50%** of the parent. Each newborn also has a **10% chance** to gain the **FIRE** mutation; a child of a Fire Otto has a **20% chance**. Fire Ottos show the fire overlay on the field and a **FIRE** badge on their stat card.
+Newborn Ottos mutate every stat within **±50%** of the parent. Each newborn also has a **10% chance** to gain the **FIRE** mutation and a **10% chance** to gain **REGEN**; a child of a parent with either mutation has a **20% chance** for that mutation. Fire Ottos show the fire overlay on the field and a **FIRE** badge on their stat card. Regen Ottos show the **OttoRegen.gif** sparkle overlay and a **REGEN** badge.
 
-Fire attacks apply a burn for **10% of the hit damage per simulation second for 3 ticks**. A new hit from the same Fire Otto refreshes and updates that stack; different Fire Ottos add their own separate stacks. Burned Ottos pulse red and show a stack counter, burn icon and timer bar above the unit. All status effects are cleared at the end of each day. Mutations persist in storage. In dev mode, the stat card also shows a **GIVE MUTATION** row for testing every mutation.
+Fire attacks apply a burn for **10% of the hit damage per simulation second for 3 ticks**. A new hit from the same Fire Otto refreshes and updates that stack; different Fire Ottos add their own separate stacks. Burned Ottos pulse red and show a **×N** stack counter, burn icon and timer bar above the health bar. Regen Ottos heal **5% of their max HP per second** while their field is running, as the positive counterpart to burning, and flash green on each heal tick. Burns are cleared at the end of each day. Mutations persist in storage. In dev mode, the stat card also shows a **GIVE MUTATION** row for testing every mutation.
 
 ## Otto names and the founder
 

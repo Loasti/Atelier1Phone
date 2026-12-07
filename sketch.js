@@ -72,11 +72,22 @@ const MUTATIONS = [
     chance: 0.1,
     parentChance: 0.2,
     burnOnHit: { fraction: 0.1, ticks: 3, interval: 1 },
+    tone: [255, 120, 70],
+  },
+  {
+    key: 'regen',
+    label: 'REGEN',
+    chance: 0.1,
+    parentChance: 0.2,
+    regenPerSecond: 0.05,
+    tone: [126, 255, 190],
+    darkText: true,
   },
 ];
 const MUTATION_BY_KEY = Object.fromEntries(
   MUTATIONS.map((mutation) => [mutation.key, mutation])
 );
+const REGEN_FLASH_MS = 450; // green proc flash duration
 
 // Colony-themed names. Generated names avoid duplicates in the colony when
 // possible; manual renames may collide and are disambiguated by birth order.
@@ -167,6 +178,8 @@ let nextOttoId = 1;
 let ottoAssets = []; // { gif, layer, fills } for each sprite asset
 let fireFrames = []; // downscaled frames of OttoFire.gif
 let fireFrameDelays = [];
+let regenFrames = []; // downscaled frames of OttoRegen.gif
+let regenFrameDelays = [];
 let burnIcon = null; // cropped OttoBurnIcon.gif
 let logoImg = null;
 let field;
@@ -447,6 +460,7 @@ async function setup() {
   }
 
   fireFrames = await prepareFireFrames('OttoFire.gif');
+  regenFrames = await prepareRegenFrames('OttoRegen.gif');
   burnIcon = await prepareBurnIcon('OttoBurnIcon.gif');
 
   resetTracking();
@@ -1316,6 +1330,8 @@ function createOtto(stats, x, y, maxHp = MAX_HP, assetIndex = null) {
     stats: st,
     mutations: [],
     burns: {},
+    regenTimer: 0,
+    regenProcAt: 0,
   };
 }
 
@@ -1501,6 +1517,8 @@ function startExamine(target, kind = 'local') {
       color,
       mutations: (target.mutations || []).slice(),
       burning: hasBurns(target),
+      burnStacks: burnStackCount(target),
+      burnFraction: burnRemainingFraction(target),
     };
   } else {
     examineSnapshot = {
@@ -1522,6 +1540,8 @@ function startExamine(target, kind = 'local') {
       color,
       mutations: (target.mutations || []).slice(),
       burning: target.burning === true,
+      burnStacks: Math.max(0, target.burnStacks || 0),
+      burnFraction: target.burnFraction || 0,
     };
   }
 
@@ -1557,6 +1577,12 @@ function startExamine(target, kind = 'local') {
         : ottoAssetFor(target.id),
     mutations: (target.mutations || []).slice(),
     burning: isLocal ? hasBurns(target) : target.burning === true,
+    burnStacks: isLocal
+      ? burnStackCount(target)
+      : Math.max(0, target.burnStacks || 0),
+    burnFraction: isLocal
+      ? burnRemainingFraction(target)
+      : target.burnFraction || 0,
   };
   examineT = 0;
   examineLeaving = false;
@@ -1698,6 +1724,12 @@ function updateExamine(dt) {
 function drawExamineClone() {
   if (!examineClone) return;
   const c = examineClone;
+  const regenPulse =
+    examineKind === 'local'
+      ? regenPulseFor(examineRef)
+      : examineRef
+      ? examineRef.regenPulse || 0
+      : 0;
   drawOttoAt(
     c.x,
     c.y,
@@ -1711,7 +1743,9 @@ function drawExamineClone() {
     c.scale,
     0,
     hasMutation(c, 'fire'),
-    c.burning ? burnPulse() : 0
+    c.burning ? burnVisualPulse(Math.max(1, c.burnStacks || 0)) : 0,
+    hasMutation(c, 'regen'),
+    regenPulse
   );
 }
 
@@ -1786,26 +1820,59 @@ function drawStatsCard() {
     (refUsable && Array.isArray(ref.mutations)
       ? ref.mutations
       : snap.mutations) || [];
+  const burning = refUsable
+    ? isLocal
+      ? hasBurns(ref)
+      : ref.burning === true
+    : snap.burning === true;
+  const burnStacksNow = burning
+    ? Math.max(
+        1,
+        refUsable
+          ? isLocal
+            ? burnStackCount(ref)
+            : ref.burnStacks || 0
+          : snap.burnStacks || 0
+      )
+    : 0;
 
   let badgeX = cardX + cardW - 10;
   const badgeY = cardY + 6;
   const badgeH = s * 1.0;
   textSize(s * 0.5);
   const mutationBadges = [];
+  if (burning && burnStacksNow > 0) {
+    const label = `BURN ×${burnStacksNow}`;
+    mutationBadges.push({
+      label,
+      tone: [255, 120, 70],
+      bw: textWidth(label) + 12,
+    });
+  }
   for (let i = mutations.length - 1; i >= 0; i--) {
     const def = MUTATION_BY_KEY[mutations[i]];
     if (!def) continue;
-    mutationBadges.push({ def, bw: textWidth(def.label) + 12 });
+    mutationBadges.push({
+      label: def.label,
+      tone: def.tone || [255, 120, 70],
+      darkText: def.darkText === true,
+      bw: textWidth(def.label) + 12,
+    });
   }
   for (const badge of mutationBadges) {
     const bx = badgeX - badge.bw;
+    const tone = badge.tone || [255, 120, 70];
     noStroke();
-    fill(255, 120, 70, 220);
+    fill(tone[0], tone[1], tone[2], 220);
     rect(bx, badgeY, badge.bw, badgeH, badgeH / 2);
-    fill(255, 240, 225, 235);
+    fill(
+      badge.darkText
+        ? color(6, 30, 24, 235)
+        : color(255, 240, 225, 235)
+    );
     textAlign(CENTER, CENTER);
     textSize(s * 0.5);
-    text(badge.def.label, bx + badge.bw / 2, badgeY + badgeH / 2 + 1);
+    text(badge.label, bx + badge.bw / 2, badgeY + badgeH / 2 + 1);
     badgeX = bx - 5;
   }
 
@@ -2491,6 +2558,7 @@ function updateBehaviour(dt, sync = true) {
 
     updateBurns(o, dt);
     if (o.dead) continue;
+    updateRegen(o, dt);
 
     const store = currentFoodFor(o.fieldId);
     if (store) eatNearby(o, store);
@@ -3123,7 +3191,45 @@ function updateBurns(o, dt) {
 }
 
 function burnPulse() {
-  return 0.5 + 0.5 * Math.sin(millis() / 180);
+  return 0.5 + 0.5 * Math.sin(millis() / 160);
+}
+
+function burnVisualPulse(stacks) {
+  if (!stacks || stacks <= 0) return 0;
+  return (
+    burnPulse() *
+    (1 + Math.min(0.5, Math.max(0, stacks - 1) * 0.12))
+  );
+}
+
+function updateRegen(o, dt) {
+  if (!hasMutation(o, 'regen') || o.dead) return;
+  const maxHp = o.maxHp || MAX_HP;
+  if (o.hp >= maxHp) {
+    o.regenTimer = 0;
+    return;
+  }
+  const def = MUTATION_BY_KEY.regen;
+  const fraction = def && def.regenPerSecond ? def.regenPerSecond : 0.05;
+  o.regenTimer = (o.regenTimer || 0) + dt;
+  let guard = 0;
+  while (o.regenTimer >= 1 && guard < 20) {
+    o.regenTimer -= 1;
+    guard += 1;
+    if (o.hp >= maxHp) {
+      o.regenTimer = 0;
+      break;
+    }
+    o.hp = Math.min(maxHp, o.hp + maxHp * fraction);
+    o.regenProcAt = Date.now();
+  }
+}
+
+function regenPulseFor(o) {
+  if (!o || o.dead || !o.regenProcAt) return 0;
+  const elapsed = Date.now() - o.regenProcAt;
+  if (elapsed >= REGEN_FLASH_MS) return 0;
+  return 1 - elapsed / REGEN_FLASH_MS;
 }
 
 function clearStatusEffects() {
@@ -3149,6 +3255,7 @@ function receiveIncomingAttack(o) {
   if (!myId) return;
   let attacker = null;
   let best = Infinity;
+  const burnSources = [];
 
   for (const r of remote.values()) {
     if (r.dev || r.hp <= 0 || r.targetId !== myId) continue;
@@ -3156,9 +3263,12 @@ function receiveIncomingAttack(o) {
     if (r.mode !== 'hunt' && r.mode !== 'flee') continue;
     const reach = fightStandoff(o.stats.size, r.size) + 0.05;
     const d = Math.hypot(r.x - o.pos.x, r.y - o.pos.y);
-    if (d <= reach && d < best) {
-      best = d;
-      attacker = r;
+    if (d <= reach) {
+      burnSources.push(r);
+      if (d < best) {
+        best = d;
+        attacker = r;
+      }
     }
   }
 
@@ -3176,8 +3286,15 @@ function receiveIncomingAttack(o) {
       'bad',
       'lost'
     );
-  } else if (hasMutation(attacker, 'fire')) {
-    if (applyBurn(o, attacker.id, hitDamage)) {
+  } else {
+    // The nearest attacker lands the direct hit, but every nearby Fire Otto
+    // gets its own burn stack so multiple attackers actually stack.
+    let freshBurn = false;
+    for (const r of burnSources) {
+      if (!hasMutation(r, 'fire')) continue;
+      if (applyBurn(o, r.id, Math.max(1, r.attack))) freshBurn = true;
+    }
+    if (freshBurn) {
       logDayEvent(
         o.fieldId | 0,
         `${dayLogOttoName(o)} was set ablaze`,
@@ -3552,6 +3669,7 @@ function syncMe() {
       burning: hasBurns(o),
       burnStacks: burnStackCount(o),
       burnFraction: Math.round(burnRemainingFraction(o) * 100) / 100,
+      regenPulse: Math.round(regenPulseFor(o) * 100) / 100,
       targetId:
         o.target && o.target.foe ? o.target.foe.id : null,
     });
@@ -3607,6 +3725,7 @@ function updateRemote(dt) {
             burning: false,
             burnStacks: 0,
             burnFraction: 0,
+            regenPulse: 0,
             targetId: null,
             credited: false,
             deadTime: 0,
@@ -3623,7 +3742,7 @@ function updateRemote(dt) {
         r.fieldId = constrain(numberOr(data.fieldId, 0) | 0, 0, 9);
         r.size = numberOr(data.size, 1);
         r.attack = numberOr(data.attack, 10);
-        r.speed = numberOr(data.speed, 1);
+        r.speed = numberOr(data.speed, BASE_SPEED);
         r.aggression = numberOr(data.aggression, 10);
         r.sight = numberOr(data.sight, 8);
         r.hp = numberOr(data.hp, MAX_HP);
@@ -3637,6 +3756,7 @@ function updateRemote(dt) {
         r.burning = data.burning === true;
         r.burnStacks = Math.max(0, Math.round(numberOr(data.burnStacks, 0)));
         r.burnFraction = constrain(numberOr(data.burnFraction, 0), 0, 1);
+        r.regenPulse = constrain(numberOr(data.regenPulse, 0), 0, 1);
         r.targetId =
           typeof data.targetId === 'string' ? data.targetId : null;
 
@@ -5417,6 +5537,7 @@ function placementPreviewInfo() {
       size: o.stats.size || 1,
       color: COLONY_COLORS[teamColorIndex] || COLONY_COLORS[0],
       fire: hasMutation(o, 'fire'),
+      regen: hasMutation(o, 'regen'),
       asset:
         o.assetIndex == null
           ? ottoAssetFor(o.id)
@@ -5428,6 +5549,7 @@ function placementPreviewInfo() {
     size: pendingStats.size || 1,
     color: COLONY_COLORS[teamColorIndex] || COLONY_COLORS[0],
     fire: false,
+    regen: false,
     asset: ottoAssets[pendingAssetIndex] || ottoAssetFor(nextOttoId),
   };
 }
@@ -5668,6 +5790,8 @@ function drawPlacementDragOtto() {
     previewScale,
     placementDragTilt,
     m.info.fire,
+    0,
+    m.info.regen,
     0
   );
 }
@@ -5968,7 +6092,8 @@ function drawStorageGrid(
       previewH,
       color,
       storedAssetFor(o),
-      hasMutation(o, 'fire')
+      hasMutation(o, 'fire'),
+      hasMutation(o, 'regen')
     );
     fill(240, 252, 255, 225);
     textAlign(CENTER, CENTER);
@@ -6077,7 +6202,8 @@ function drawStorageDetail(
     previewH,
     color,
     storedAssetFor(o),
-    hasMutation(o, 'fire')
+    hasMutation(o, 'fire'),
+    hasMutation(o, 'regen')
   );
 
   const rows = [
@@ -6374,7 +6500,7 @@ function randomAvailableColorIndex() {
   return list[Math.floor(Math.random() * list.length)];
 }
 
-async function prepareFireFrames(src) {
+async function prepareOverlayFrames(src, label) {
   if (typeof GifReader === 'function') {
     try {
       const response = await fetch(src);
@@ -6390,9 +6516,8 @@ async function prepareFireFrames(src) {
       const delays = [];
 
       for (let i = 0; i < reader.numFrames(); i++) {
-        // Each frame of OttoFire.gif covers the full canvas and uses disposal
-        // "restore to background". Clear it so the previous flame cannot stay
-        // stuck underneath the next one.
+        // Full-canvas frames use "restore to background" disposal; clear each
+        // frame so the previous overlay cannot stay stuck underneath the next.
         pixels.fill(0);
         reader.decodeAndBlitFrameRGBA(i, pixels);
         const canvas = document.createElement('canvas');
@@ -6424,21 +6549,22 @@ async function prepareFireFrames(src) {
         delays.push(Math.max(40, (info.delay || 10) * 10));
       }
 
-      fireFrameDelays = delays;
-      return frames;
+      return { frames, delays };
     } catch (e) {
-      console.warn('Could not decode OttoFire.gif frames, using fallback', e);
+      console.warn('Could not decode ' + label + ' frames, using fallback', e);
     }
   }
 
-  return prepareFireFramesFallback(src);
+  return prepareOverlayFramesFallback(src, label);
 }
 
-async function prepareFireFramesFallback(src) {
+async function prepareOverlayFramesFallback(src, label) {
   try {
     const gif = await loadImage(src);
     const props = gif.gifProperties;
-    if (!props || !Array.isArray(props.frames)) return [];
+    if (!props || !Array.isArray(props.frames)) {
+      return { frames: [], delays: [] };
+    }
 
     const frames = [];
     const delays = [];
@@ -6475,12 +6601,23 @@ async function prepareFireFramesFallback(src) {
       frames.push(canvas);
       delays.push(Math.max(40, frame.delay || 100));
     }
-    fireFrameDelays = delays;
-    return frames;
+    return { frames, delays };
   } catch (e) {
-    console.warn('Could not load OttoFire.gif', e);
-    return [];
+    console.warn('Could not load ' + label, e);
+    return { frames: [], delays: [] };
   }
+}
+
+async function prepareFireFrames(src) {
+  const data = await prepareOverlayFrames(src, 'OttoFire.gif');
+  fireFrameDelays = data.delays;
+  return data.frames;
+}
+
+async function prepareRegenFrames(src) {
+  const data = await prepareOverlayFrames(src, 'OttoRegen.gif');
+  regenFrameDelays = data.delays;
+  return data.frames;
 }
 
 async function prepareBurnIcon(src) {
@@ -6839,7 +6976,9 @@ function drawLocalOttos() {
       fieldScreenScale(o.pos.x, o.pos.y).avg,
       0,
       hasMutation(o, 'fire'),
-      hasBurns(o) ? burnPulse() : 0
+      hasBurns(o) ? burnVisualPulse(burnStackCount(o)) : 0,
+      hasMutation(o, 'regen'),
+      regenPulseFor(o)
     );
   }
 }
@@ -6869,28 +7008,38 @@ function drawRemoteOttos() {
       fieldScreenScale(r.x, r.y).avg,
       0,
       hasMutation(r, 'fire'),
-      r.burning ? burnPulse() : 0
+      r.burning ? burnVisualPulse(Math.max(1, r.burnStacks || 0)) : 0,
+      hasMutation(r, 'regen'),
+      r.regenPulse || 0
     );
   }
 }
 
-function currentFireFrame() {
-  if (!fireFrames.length) return null;
+function currentOverlayFrame(frames, delays) {
+  if (!frames.length) return null;
 
-  const hasDelays = fireFrameDelays.length === fireFrames.length;
+  const hasDelays = delays.length === frames.length;
   let total = 0;
-  for (let i = 0; i < fireFrames.length; i++) {
-    total += hasDelays ? fireFrameDelays[i] : 100;
+  for (let i = 0; i < frames.length; i++) {
+    total += hasDelays ? delays[i] : 100;
   }
-  if (total <= 0) return fireFrames[0];
+  if (total <= 0) return frames[0];
 
   let t = millis() % total;
-  for (let i = 0; i < fireFrames.length; i++) {
-    const delay = hasDelays ? fireFrameDelays[i] : 100;
-    if (t < delay) return fireFrames[i];
+  for (let i = 0; i < frames.length; i++) {
+    const delay = hasDelays ? delays[i] : 100;
+    if (t < delay) return frames[i];
     t -= delay;
   }
-  return fireFrames[fireFrames.length - 1];
+  return frames[frames.length - 1];
+}
+
+function currentFireFrame() {
+  return currentOverlayFrame(fireFrames, fireFrameDelays);
+}
+
+function currentRegenFrame() {
+  return currentOverlayFrame(regenFrames, regenFrameDelays);
 }
 
 function drawFireOverlay(ctx, x, y, w, h) {
@@ -6907,32 +7056,62 @@ function drawFireOverlay(ctx, x, y, w, h) {
   );
 }
 
+function drawRegenOverlay(ctx, x, y, w, h) {
+  const frame = currentRegenFrame();
+  if (!frame) return;
+  const sx = w / OTTO_CROP.w;
+  const sy = h / OTTO_CROP.h;
+  ctx.drawImage(
+    frame,
+    x - OTTO_CROP.x * sx,
+    y - OTTO_CROP.y * sy,
+    360 * sx,
+    360 * sy
+  );
+}
+
 function drawBurnIndicator(x, groundY, h, stacks, fraction) {
   if (!burnIcon || stacks <= 0) return;
 
-  const iconH = constrain(h * 0.26, 14, 30);
+  const pulse = burnPulse();
+  const hpBarH = Math.max(2, h * 0.03);
+  const healthTop = groundY - h - hpBarH * 2.5;
+  const barH = Math.max(3, h * 0.024);
+  const stackBoost = 1 + Math.min(0.24, Math.max(0, stacks - 1) * 0.06);
+  const iconH =
+    constrain(h * 0.28, 16, 34) * stackBoost * (1 + pulse * 0.05);
   const iconW = iconH * (burnIcon.width / burnIcon.height);
-  const barH = Math.max(2, iconH * 0.12);
-  const barW = Math.max(18, iconW * 1.5);
-  const barY = groundY - h - 6 - barH;
-  const iconBottom = barY - 2;
+  const barW = Math.max(26, Math.min(80, iconW * 1.5));
+  const barY = healthTop - barH - 7;
+  const iconBottom = barY - 4;
   const iconTop = iconBottom - iconH;
-  const stackSize = constrain(iconH * 0.55, 8, 14);
+  const stackSize = constrain(iconH * 0.62, 9, 15);
+  const label = '×' + stacks;
   const ctx = drawingContext;
+
+  textSize(stackSize);
+  const labelW = textWidth(label);
+  const pillW = Math.max(iconW, labelW) + 12;
+  const pillTop = iconTop - stackSize - 5;
+  const pillH = stackSize + iconH + 7;
+
+  push();
+  noStroke();
+  fill(4, 10, 16, 150);
+  rect(x - pillW / 2, pillTop, pillW, pillH, 7);
+  pop();
 
   textAlign(CENTER, BOTTOM);
   textSize(stackSize);
   fill(0, 0, 0, 180);
-  text(String(stacks), x + 1, iconTop - 1);
+  text(label, x + 1, iconTop - 2);
   fill(255, 235, 225, 245);
-  text(String(stacks), x, iconTop - 2);
+  text(label, x, iconTop - 3);
 
-  if (burnIcon) {
-    ctx.drawImage(burnIcon, x - iconW / 2, iconTop, iconW, iconH);
-  }
+  ctx.drawImage(burnIcon, x - iconW / 2, iconTop, iconW, iconH);
 
   ctx.save();
-  ctx.fillStyle = 'rgba(0, 0, 0, 0.65)';
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.72)';
   ctx.fillRect(x - barW / 2 - 1, barY - 1, barW + 2, barH + 2);
   ctx.fillStyle = 'rgba(255, 255, 255, 0.18)';
   ctx.fillRect(x - barW / 2, barY, barW, barH);
@@ -6984,7 +7163,15 @@ function drawBurnIndicators() {
   }
 }
 
-function drawOttoPreview(cx, groundY, h, color, asset, fire = false) {
+function drawOttoPreview(
+  cx,
+  groundY,
+  h,
+  color,
+  asset,
+  fire = false,
+  regen = false
+) {
   const art = asset || ottoAssets[0];
   if (!art) return;
   const w = h * (OTTO_CROP.w / OTTO_CROP.h);
@@ -7035,6 +7222,9 @@ function drawOttoPreview(cx, groundY, h, color, asset, fire = false) {
     drawFireOverlay(ctx, cx - w / 2, groundY - h, w, h);
   }
   ctx.drawImage(art.layer.canvas, cx - w / 2, groundY - h, w, h);
+  if (regen) {
+    drawRegenOverlay(ctx, cx - w / 2, groundY - h, w, h);
+  }
 }
 
 function drawOttoAt(
@@ -7050,7 +7240,9 @@ function drawOttoAt(
   groundScale = 1,
   tilt = 0,
   fire = false,
-  burnPulse = 0
+  burnPulse = 0,
+  regen = false,
+  regenPulse = 0
 ) {
   const art = asset || ottoAssets[0];
   if (!art) return;
@@ -7098,8 +7290,17 @@ function drawOttoAt(
   if (burnPulse > 0.01) {
     lc.save();
     lc.globalCompositeOperation = 'source-atop';
-    lc.globalAlpha = 0.18 + 0.42 * constrain(burnPulse, 0, 1);
-    lc.fillStyle = 'rgb(255, 72, 52)';
+    lc.globalAlpha = constrain(0.08 + 0.32 * burnPulse, 0, 0.56);
+    lc.fillStyle = 'rgb(255, 86, 48)';
+    lc.fillRect(0, 0, OTTO_CROP.w, OTTO_CROP.h);
+    lc.restore();
+  }
+
+  if (regenPulse > 0.01) {
+    lc.save();
+    lc.globalCompositeOperation = 'source-atop';
+    lc.globalAlpha = 0.08 + 0.22 * constrain(regenPulse, 0, 1);
+    lc.fillStyle = 'rgb(126, 255, 190)';
     lc.fillRect(0, 0, OTTO_CROP.w, OTTO_CROP.h);
     lc.restore();
   }
@@ -7111,6 +7312,7 @@ function drawOttoAt(
   ctx.scale(facing, 1);
   if (fire) drawFireOverlay(ctx, -w / 2, -h, w, h);
   ctx.drawImage(art.layer.canvas, -w / 2, -h, w, h);
+  if (regen) drawRegenOverlay(ctx, -w / 2, -h, w, h);
 
   // Small health bar above a damaged Otto.
   if (hpFrac < 0.999 && alpha > 0.03) {
