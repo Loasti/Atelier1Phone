@@ -373,7 +373,7 @@ let pendingStats = null;
 let pendingMaxHp = MAX_HP;
 let placementActive = false;
 let placementQueued = false;
-let queuedPlacement = null;
+let queuedPlacements = [];
 let placementCancelHit = null;
 let placementRevealUntil = 0;
 let placementMode = 'new'; // 'new' or 'stored'
@@ -1065,9 +1065,9 @@ function updateSharedDayClock(dt) {
     processFieldDayChanges(fieldId);
     if (
       placementQueued &&
-      (queuedPlacement.fieldId | 0) === (fieldId | 0)
+      hasQueuedPlacementForField(fieldId)
     ) {
-      commitQueuedPlacement();
+      commitQueuedPlacement(fieldId);
     }
   }
 
@@ -1171,7 +1171,7 @@ function resetTracking() {
   pendingMaxHp = MAX_HP;
   placementActive = false;
   placementQueued = false;
-  queuedPlacement = null;
+  queuedPlacements = [];
   placementCancelHit = null;
   placementMode = 'new';
   placementDragActive = false;
@@ -3689,9 +3689,9 @@ function updateFieldPauses() {
 
     if (
       placementQueued &&
-      (queuedPlacement.fieldId | 0) === (fieldId | 0)
+      hasQueuedPlacementForField(fieldId)
     ) {
-      commitQueuedPlacement();
+      commitQueuedPlacement(fieldId);
     }
 
     const localInField = hasLivingOttoInField(ottos, fieldId);
@@ -3799,7 +3799,7 @@ function syncMe() {
 function updateRemote(dt) {
   const seen = new Set();
 
-  if (paused && placementQueued) commitQueuedPlacement();
+  if (paused && placementQueued) commitQueuedPlacement(activeFieldId);
 
   if (shareConnected && Array.isArray(guests)) {
     for (let i = 0; i < guests.length; i++) {
@@ -4696,7 +4696,7 @@ function resetAllocation() {
   pendingMaxHp = MAX_HP;
   placementActive = false;
   placementQueued = false;
-  queuedPlacement = null;
+  queuedPlacements = [];
   placementCancelHit = null;
   placementMode = 'new';
   colonySpawned = false;
@@ -5282,7 +5282,7 @@ function startSpectateFromMenu() {
   storageOpen = false;
   placementActive = false;
   placementQueued = false;
-  queuedPlacement = null;
+  queuedPlacements = [];
   colonyLost = false;
   panel.open = false;
   examineClone = null;
@@ -5697,8 +5697,6 @@ function placeStoredOtto(fx, fy) {
   removeStoredOtto(o.id);
   colonySpawned = true;
   placementActive = false;
-  placementQueued = false;
-  queuedPlacement = null;
   placementMode = 'new';
   storageOpen = false;
   storageDismissed = false;
@@ -5732,8 +5730,6 @@ function placeNewOttoAt(fx, fy) {
   colonySpawned = true;
   colonyLost = false;
   placementActive = false;
-  placementQueued = false;
-  queuedPlacement = null;
   placementMode = 'new';
   allocationActive = false;
   fieldEntered = true;
@@ -5744,38 +5740,92 @@ function placeNewOttoAt(fx, fy) {
   syncMe();
 }
 
-function commitQueuedPlacement() {
-  if (!placementQueued || !queuedPlacement) return;
-  const q = queuedPlacement;
-  queuedPlacement = null;
-  placementQueued = false;
-  pendingFieldId =
-    q.fieldId == null ? activeFieldId : constrain(q.fieldId | 0, 0, 9);
-  if (q.mode === 'stored') {
-    pendingStoredId = q.storedId;
-    placeStoredOtto(q.x, q.y);
-  } else {
-    placeNewOttoAt(q.x, q.y);
+function hasQueuedPlacementForField(fieldId) {
+  const fieldKey = fieldId | 0;
+  return queuedPlacements.some((q) => (q.fieldId | 0) === fieldKey);
+}
+
+function commitQueuedPlacement(fieldId) {
+  if (!placementQueued || !queuedPlacements.length) return;
+  const targetField = fieldId == null ? null : fieldId | 0;
+  const ready =
+    targetField == null
+      ? queuedPlacements.slice()
+      : queuedPlacements.filter((q) => (q.fieldId | 0) === targetField);
+  if (!ready.length) return;
+
+  queuedPlacements =
+    targetField == null
+      ? []
+      : queuedPlacements.filter((q) => (q.fieldId | 0) !== targetField);
+  placementQueued = queuedPlacements.length > 0;
+  let lastField = activeFieldId;
+
+  for (const q of ready) {
+    pendingFieldId =
+      q.fieldId == null ? activeFieldId : constrain(q.fieldId | 0, 0, 9);
+    lastField = pendingFieldId;
+    if (q.mode === 'stored') {
+      if (!getStoredOtto(q.storedId)) continue;
+      pendingStoredId = q.storedId;
+      placeStoredOtto(q.x, q.y);
+    } else {
+      if (!q.stats) continue;
+      pendingStats = { ...q.stats };
+      pendingMaxHp = numberOr(q.maxHp, MAX_HP);
+      pendingAssetIndex =
+        q.assetIndex == null ? null : q.assetIndex;
+      pendingName = cleanOttoName(q.name) || '';
+      pendingFounder = q.founder === true;
+      teamColorIndex = q.colorIndex == null ? 0 : q.colorIndex;
+      placeNewOttoAt(q.x, q.y);
+    }
   }
+
   if (cameraOff) {
-    activeFieldId = pendingFieldId;
-    manualFieldId = pendingFieldId;
+    activeFieldId = lastField;
+    manualFieldId = lastField;
     saveViewPreferences();
   }
 }
 
 function cancelQueuedPlacement() {
-  const wasStored =
-    (queuedPlacement && queuedPlacement.mode === 'stored') ||
-    placementMode === 'stored';
-  const storedId = queuedPlacement && queuedPlacement.storedId;
-  placementQueued = false;
-  queuedPlacement = null;
+  const wasActive = placementActive;
+  const activeMode = placementMode;
+  const activeStoredId = pendingStoredId;
+  const queuedStored = queuedPlacements.filter(
+    (q) => q.mode === 'stored'
+  );
+  const lastStoredId = queuedStored.length
+    ? queuedStored[queuedStored.length - 1].storedId
+    : null;
+
   placementActive = false;
   placementCancelHit = null;
-  if (wasStored) {
+
+  // Cancelling a drag only cancels that placement. Any already queued Ottos
+  // stay queued and can still be committed at the next pause.
+  if (wasActive) {
+    if (activeMode === 'stored') {
+      storageOpen = true;
+      storageSelectedId = activeStoredId;
+      storageDiscardArmed = false;
+      allocationActive = false;
+    } else {
+      storageOpen = false;
+      allocationActive = true;
+      placementMode = 'new';
+    }
+    pendingStoredId = null;
+    return;
+  }
+
+  const hadStored = queuedStored.length > 0;
+  queuedPlacements = [];
+  placementQueued = false;
+  if (hadStored) {
     storageOpen = true;
-    storageSelectedId = storedId || pendingStoredId;
+    storageSelectedId = lastStoredId;
     storageDiscardArmed = false;
     allocationActive = false;
   } else {
@@ -6428,13 +6478,33 @@ function attemptPlacementAtScreen(sx, sy) {
   const targetField = activeFieldId | 0;
 
   if (!placementWindowOpen()) {
-    queuedPlacement = {
+    if (placementMode === 'stored' && stored) {
+      queuedPlacements = queuedPlacements.filter(
+        (q) => q.mode !== 'stored' || q.storedId !== stored.id
+      );
+    }
+    const founderAlreadyExists =
+      ottos.some((o) => ottoIsFounder(o)) ||
+      storedOttos.some((o) => ottoIsFounder(o)) ||
+      queuedPlacements.some((q) => {
+        if (q.mode === 'new') return q.founder === true;
+        const queuedStored = getStoredOtto(q.storedId);
+        return !!queuedStored && ottoIsFounder(queuedStored);
+      });
+    queuedPlacements.push({
       x: spot.x,
       y: spot.y,
       mode: placementMode,
       storedId: stored ? stored.id : null,
       fieldId: targetField,
-    };
+      stats: stored ? null : pendingStats ? { ...pendingStats } : null,
+      maxHp: stored ? null : pendingMaxHp,
+      assetIndex: stored ? null : pendingAssetIndex,
+      name: stored ? '' : pendingName,
+      founder:
+        stored || founderAlreadyExists ? false : pendingFounder === true,
+      colorIndex: stored ? null : teamColorIndex,
+    });
     placementQueued = true;
     placementActive = false;
     resetPlacementDrag();
@@ -6677,11 +6747,14 @@ function drawQueuedPlacementPrompt() {
   push();
   noStroke();
   const s = constrain(width * 0.031, 10, 16);
-  const field =
-    queuedPlacement && queuedPlacement.fieldId != null
-      ? queuedPlacement.fieldId | 0
-      : activeFieldId;
-  const msg = `QUEUED IN FIELD ${field} · APPEARS AT NEXT PAUSE`;
+  const count = queuedPlacements.length;
+  const fields = [
+    ...new Set(queuedPlacements.map((q) => numberOr(q.fieldId, activeFieldId) | 0)),
+  ];
+  const fieldLabel =
+    fields.length === 1 ? ` IN FIELD ${fields[0]}` : '';
+  const countLabel = count === 1 ? '1 OTTO' : `${count} OTTO`;
+  const msg = `${countLabel} QUEUED${fieldLabel} · NEXT PAUSE`;
   textAlign(CENTER, CENTER);
   textSize(s * 0.8);
   const w = textWidth(msg) + 36;
@@ -6693,6 +6766,9 @@ function drawQueuedPlacementPrompt() {
   rect(x, y, w, h, h / 2);
   fill(126, 255, 190, 230);
   text(msg, width / 2, y + h / 2 + 1);
+  fill(140, 210, 230, 185);
+  textSize(Math.max(8, s * 0.5));
+  text('OPEN STORAGE TO QUEUE MORE', width / 2, y + h + s * 0.8);
   drawPlacementCancel(s, y);
   pop();
 }
@@ -6787,7 +6863,13 @@ function drawStoragePanel() {
   text('OTTO STORAGE', panelX + pad, panelY + 12);
   fill(126, 255, 190, 200);
   textSize(Math.max(10, s * 0.62));
-  text(`${storedOttos.length} STORED`, panelX + pad, panelY + 12 + s * 1.55);
+  text(
+    `${storedOttos.length} STORED${
+      queuedPlacements.length ? ` · ${queuedPlacements.length} QUEUED` : ''
+    }`,
+    panelX + pad,
+    panelY + 12 + s * 1.55
+  );
 
   const closeSize = Math.max(34, s * 2.2);
   const closeX = panelX + panelW - closeSize - 8;
@@ -7131,8 +7213,6 @@ function handleStoragePress() {
       pendingFieldId = activeFieldId;
       allocationActive = false;
       placementActive = true;
-      placementQueued = false;
-      queuedPlacement = null;
       placementMode = 'stored';
       resetPlacementDrag();
       return;
@@ -7182,7 +7262,7 @@ function drawLobbyOverlays() {
   if (spectateMode) return;
   if (storageOpen) drawStoragePanel();
   else if (allocationActive) drawAllocationScreen();
-  else if (placementQueued) drawQueuedPlacementPrompt();
+  else if (placementQueued && !placementActive) drawQueuedPlacementPrompt();
   else if (colonyLost) drawColonyLostScreen();
 }
 
@@ -8188,27 +8268,29 @@ function drawFieldBoundary() {
 }
 
 function drawQueuedPlacementGhost() {
-  if (!placementQueued || !queuedPlacement || !field.ok || fieldLock < 0.01) {
+  if (!placementQueued || !queuedPlacements.length || !field.ok || fieldLock < 0.01) {
     return;
   }
-  if ((queuedPlacement.fieldId | 0) !== activeFieldId) return;
-  const p = fieldToScreen(queuedPlacement.x, queuedPlacement.y);
-  const scale = fieldScreenScale(queuedPlacement.x, queuedPlacement.y).avg;
   const pulse = 0.5 + 0.5 * Math.sin(millis() / 240);
-  const radius = Math.max(10, scale * 1.4) * (0.9 + pulse * 0.15);
   const ctx = drawingContext;
 
   ctx.save();
   ctx.globalAlpha = fieldLock;
   ctx.strokeStyle = 'rgba(126, 255, 190, 0.85)';
   ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.arc(p.x, p.y, radius, 0, Math.PI * 2);
-  ctx.stroke();
   ctx.fillStyle = 'rgba(126, 255, 190, 0.5)';
-  ctx.beginPath();
-  ctx.arc(p.x, p.y, Math.max(2, radius * 0.16), 0, Math.PI * 2);
-  ctx.fill();
+  for (const q of queuedPlacements) {
+    if ((q.fieldId | 0) !== (activeFieldId | 0)) continue;
+    const p = fieldToScreen(q.x, q.y);
+    const scale = fieldScreenScale(q.x, q.y).avg;
+    const radius = Math.max(10, scale * 1.4) * (0.9 + pulse * 0.15);
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, radius, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, Math.max(2, radius * 0.16), 0, Math.PI * 2);
+    ctx.fill();
+  }
   ctx.restore();
 }
 
@@ -8436,7 +8518,7 @@ function applyLobbyReset() {
   colonyLost = false;
   placementActive = false;
   placementQueued = false;
-  queuedPlacement = null;
+  queuedPlacements = [];
   examineClone = null;
   examineRef = null;
   examineSnapshot = null;
@@ -9980,7 +10062,6 @@ function drawHud() {
     !spectateMode &&
     !panel.open &&
     !placementActive &&
-    !placementQueued &&
     !storageOpen
   ) {
     const dy = chipY;
@@ -10781,8 +10862,6 @@ function mousePressed() {
       pendingFieldId = activeFieldId;
       allocationActive = false;
       placementActive = true;
-      placementQueued = false;
-      queuedPlacement = null;
       placementMode = 'new';
       resetPlacementDrag();
     }
