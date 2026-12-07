@@ -147,6 +147,7 @@ let activeFieldId = 0;
 let noCamView = { panX: 0, panY: 0, zoom: 1, angle: Math.PI / 4 };
 let noCamTouchGesture = null;
 let noCamRightMouseDown = false;
+let lastCameraFieldScale = 0;
 let cameraToggleHit = null;
 let cameraStartHit = null;
 let fieldIdHit = null;
@@ -215,6 +216,9 @@ let dayLogScroll = 0;
 let dayLogScrollMax = 0;
 let dayLogView = null;
 let dayLogDrag = null;
+let fieldLogStates = {}; // { [fieldId]: { entries, counts, snapshot, dismissed, scroll } }
+let processedFieldDay = {}; // local: last day processed for each field
+let seenFieldIntroTokens = new Set();
 let panel = { open: false, rows: [], drag: null };
 
 // Pause state. Solo toggles locally; multiplayer waits for every connected
@@ -324,6 +328,7 @@ const LEGACY_STORAGE_KEY = 'otto-stored-v1';
 const FOUNDER_STORAGE_KEY = 'otto-founder-v1';
 const CAMERA_MODE_KEY = 'otto-camera-mode-v1';
 const FIELD_ID_KEY = 'otto-field-id-v1';
+const CAMERA_SCALE_KEY = 'otto-camera-scale-v1';
 const NO_CAM_TILT = 0.58;
 const NO_CAM_BG = [4, 10, 16];
 
@@ -407,6 +412,22 @@ async function setup() {
   loadFounderProfile();
   loadStoredOttos();
   loadViewPreferences();
+  if (cameraOff) {
+    const previousZoom = noCamView.zoom;
+    noCamView.zoom = 1;
+    applyNoCamFieldTransform();
+    const naturalScale = fieldScreenScale(0, 0).avg;
+    if (lastCameraFieldScale > 0 && naturalScale > 0) {
+      noCamView.zoom = constrain(
+        lastCameraFieldScale / naturalScale,
+        0.5,
+        3
+      );
+    } else {
+      noCamView.zoom = previousZoom;
+    }
+    applyNoCamFieldTransform();
+  }
   lastMillis = millis() / 1000;
 
   cam = null;
@@ -440,6 +461,27 @@ function shareReady() {
   if (typeof shared.timeScale !== 'number') shared.timeScale = 1;
   if (typeof shared.started !== 'boolean') shared.started = false;
   if (shared.dayIntro === undefined) shared.dayIntro = null;
+
+  // Migrate the old single-room day state into field 0, then give every field
+  // its own independent lobby, clock, pause and intro.
+  if (!shared.fieldStates || typeof shared.fieldStates !== 'object') {
+    shared.fieldStates = {};
+  }
+  for (let fieldId = 0; fieldId <= 9; fieldId++) {
+    ensureFieldState(fieldId);
+  }
+  const firstField = ensureFieldState(0);
+  if (shared.fieldStateVersion !== 2) {
+    firstField.started = !!shared.started;
+    firstField.day = numberOr(shared.day, 1);
+    firstField.dayElapsed = numberOr(shared.dayElapsed, 0);
+    firstField.pause = shared.pause;
+    firstField.dayIntro = shared.dayIntro;
+    shared.fieldStateVersion = 2;
+  }
+  syncActiveFieldView();
+  initProcessedFieldDays();
+
   dayIntroVisible = null;
   seenDayIntroToken = null;
   dayIntroLocalStart = 0;
@@ -484,25 +526,9 @@ function shareReady() {
     }
   }
 
-  // Adopt the room's current day and clock instead of starting fresh.
-  dayNumber = shared.day;
-  dayClock = shared.dayElapsed;
-  lastSyncedElapsed = dayClock;
-  lastElapsedAt = millis() / 1000;
-  clockSyncTimer = 0;
-  wasDayLeader = false;
-  wasPausedForClock = false;
-
-  // Joining mid-pause means this phone has not voted yet.
-  if (shared.pause.active && shared.pause.day === dayNumber) {
-    paused = true;
-    pauseDay = dayNumber;
-    localReady = false;
-  } else {
-    paused = false;
-    pauseDay = 0;
-    localReady = false;
-  }
+  // Adopt the active field's current day, clock and pause.
+  syncActiveFieldView();
+  if (placementQueued) commitQueuedPlacement();
 }
 
 function hasLivingOtto(list) {
@@ -510,6 +536,167 @@ function hasLivingOtto(list) {
   return list.some(
     (o) => o && (typeof o.hp !== 'number' || o.hp > 0)
   );
+}
+
+function hasLivingOttoInField(list, fieldId) {
+  if (!Array.isArray(list)) return false;
+  return list.some(
+    (o) =>
+      o &&
+      (o.fieldId | 0) === (fieldId | 0) &&
+      (typeof o.hp !== 'number' || o.hp > 0)
+  );
+}
+
+function zeroLogCounts() {
+  return {
+    born: 0,
+    starved: 0,
+    killed: 0,
+    lost: 0,
+    burns: 0,
+    mutations: 0,
+  };
+}
+
+function ensureFieldState(fieldId) {
+  if (!shared.fieldStates || typeof shared.fieldStates !== 'object') {
+    shared.fieldStates = {};
+  }
+  const key = String(fieldId | 0);
+  let st = shared.fieldStates[key];
+  if (!st || typeof st !== 'object') {
+    st = {
+      started: false,
+      day: 1,
+      dayElapsed: 0,
+      pause: { active: false, day: 0, votes: {} },
+      dayIntro: null,
+    };
+    shared.fieldStates[key] = st;
+  }
+  if (typeof st.started !== 'boolean') st.started = false;
+  if (typeof st.day !== 'number' || !isFinite(st.day)) st.day = 1;
+  if (typeof st.dayElapsed !== 'number' || !isFinite(st.dayElapsed)) {
+    st.dayElapsed = 0;
+  }
+  if (!st.pause || typeof st.pause !== 'object') {
+    st.pause = { active: false, day: 0, votes: {} };
+  }
+  if (!st.pause.votes || typeof st.pause.votes !== 'object') {
+    st.pause.votes = {};
+  }
+  if (st.dayIntro === undefined) st.dayIntro = null;
+  return st;
+}
+
+function activeFieldState() {
+  return ensureFieldState(activeFieldId);
+}
+
+function ensureFieldLogState(fieldId) {
+  const key = String(fieldId | 0);
+  if (!fieldLogStates[key]) {
+    fieldLogStates[key] = {
+      entries: [],
+      counts: zeroLogCounts(),
+      snapshot: null,
+      dismissed: false,
+      scroll: 0,
+    };
+  }
+  return fieldLogStates[key];
+}
+
+function activeFieldLog() {
+  return ensureFieldLogState(activeFieldId);
+}
+
+function resetAllFieldLogs() {
+  fieldLogStates = {};
+  for (let fieldId = 0; fieldId <= 9; fieldId++) {
+    ensureFieldLogState(fieldId);
+  }
+}
+
+function syncActiveFieldView() {
+  const st = activeFieldState();
+  dayNumber = st.day | 0;
+  dayClock = numberOr(st.dayElapsed, 0);
+  paused = !!(st.pause && st.pause.active && st.pause.day === dayNumber);
+  pauseDay = st.pause && st.pause.day != null ? st.pause.day : 0;
+  localReady = !!(
+    paused &&
+    st.pause.votes &&
+    window.shareClientId &&
+    st.pause.votes[window.shareClientId]
+  );
+  shared.day = dayNumber;
+  shared.dayElapsed = dayClock;
+  shared.started = anyFieldStarted();
+}
+
+function anyFieldStarted() {
+  for (let fieldId = 0; fieldId <= 9; fieldId++) {
+    if (ensureFieldState(fieldId).started) return true;
+  }
+  return false;
+}
+
+function fieldIntroActive(fieldId) {
+  const intro = ensureFieldState(fieldId).dayIntro;
+  if (!intro || !intro.token) return false;
+  const duration = numberOr(intro.duration, DAY_INTRO_MS);
+  const age = typeof intro.at === 'number' ? Date.now() - intro.at : 0;
+  return age < duration;
+}
+
+function playerIdsForField(fieldId) {
+  const ids = [];
+  if (window.shareClientId && hasLivingOttoInField(ottos, fieldId)) {
+    ids.push(window.shareClientId);
+  }
+  if (Array.isArray(guests)) {
+    for (const g of guests) {
+      if (!g || !g.id) continue;
+      const list = Array.isArray(g.ottos)
+        ? g.ottos
+        : g.otto
+        ? [g.otto]
+        : [];
+      if (hasLivingOttoInField(list, fieldId)) ids.push(g.id);
+    }
+  }
+  return [...new Set(ids)].sort();
+}
+
+function initProcessedFieldDays() {
+  for (let fieldId = 0; fieldId <= 9; fieldId++) {
+    processedFieldDay[String(fieldId)] = ensureFieldState(fieldId).day | 0;
+  }
+}
+
+function resetAllFieldStates() {
+  for (let fieldId = 0; fieldId <= 9; fieldId++) {
+    const st = ensureFieldState(fieldId);
+    st.started = false;
+    st.day = 1;
+    st.dayElapsed = 0;
+    st.pause = { active: false, day: 0, votes: {} };
+    st.dayIntro = null;
+  }
+  shared.food = { '0': {} };
+  shared.foodSeedDay = 0;
+  shared.foodSeeds = {};
+  shared.foodVersion = 2;
+  shared.fieldStateVersion = 2;
+  shared.started = false;
+  shared.day = 1;
+  shared.dayElapsed = 0;
+  shared.pause = { active: false, day: 0, votes: {} };
+  shared.dayIntro = null;
+  syncActiveFieldView();
+  initProcessedFieldDays();
 }
 
 function localCombatId(o) {
@@ -542,8 +729,8 @@ function playerIds() {
   return [...new Set(ids)].sort();
 }
 
-function pauseTally(votes) {
-  const ids = playerIds();
+function pauseTally(votes, fieldId = activeFieldId) {
+  const ids = playerIdsForField(fieldId);
   const voters = new Set(ids);
   let have = 0;
   for (const id in votes || {}) {
@@ -559,18 +746,19 @@ function pauseTally(votes) {
 // Placement is allowed in the initial lobby, while paused, or when there is
 // no active colony left to keep the room running.
 function placementWindowOpen() {
-  if (dayIntroActive()) return false;
+  if (fieldIntroActive(activeFieldId)) return false;
+  const st = activeFieldState();
   return (
     !shareConnected ||
-    !shared.started ||
-    paused ||
-    playerIds().length === 0
+    !st.started ||
+    !!(st.pause && st.pause.active && st.pause.day === st.day) ||
+    playerIdsForField(activeFieldId).length === 0
   );
 }
 
 // Auto-skip lets every active player cast their pause vote automatically.
-function allAutoSkip() {
-  const ids = playerIds();
+function allAutoSkip(fieldId = activeFieldId) {
+  const ids = playerIdsForField(fieldId);
   if (!ids.length) return false;
   const guestList = Array.isArray(guests) ? guests : [];
   return ids.every((id) => {
@@ -581,14 +769,16 @@ function allAutoSkip() {
 }
 
 function updateDayIntroState() {
-  const intro = shareConnected ? shared.dayIntro : null;
+  const st = activeFieldState();
+  const intro = shareConnected ? st.dayIntro : null;
   if (!intro || typeof intro !== 'object' || !intro.token) {
     dayIntroVisible = null;
     return;
   }
-  if (intro.token === seenDayIntroToken) return;
+  const token = `${activeFieldId}:${intro.token}`;
+  if (seenFieldIntroTokens.has(token)) return;
 
-  seenDayIntroToken = intro.token;
+  seenFieldIntroTokens.add(token);
   const age = typeof intro.at === 'number' ? Date.now() - intro.at : 0;
   if (age > 12000) {
     dayIntroVisible = null;
@@ -605,44 +795,69 @@ function dayIntroActive() {
   return millis() - dayIntroLocalStart < duration;
 }
 
-function finishPauseVote(p) {
-  const startLobby = !!p.initial && !shared.started;
-  paused = false;
-  localReady = false;
-  dayLogSnapshot = null;
-  dayLogDismissed = false;
-  dayLogScroll = 0;
-  dayLogDrag = null;
+function clearFieldFood(fieldId) {
+  const key = String(fieldId | 0);
+  if (!shared.food || typeof shared.food !== 'object') shared.food = {};
+  shared.food[key] = {};
+  if (!shared.foodSeeds || typeof shared.foodSeeds !== 'object') {
+    shared.foodSeeds = {};
+  }
+  shared.foodSeeds[key] = 0;
+}
+
+function finishPauseVoteForField(p, fieldId) {
+  const st = ensureFieldState(fieldId);
+  const startLobby = !!p.initial && !st.started;
 
   if (startLobby) {
-    shared.dayIntro = {
-      token: 'day-1-start',
+    st.started = true;
+    st.day = 1;
+    st.dayElapsed = 0;
+    st.pause = { active: false, day: 1, votes: {} };
+    st.dayIntro = {
+      token: `field-${fieldId}-day-1-start`,
       from: 0,
       to: 1,
       at: Date.now(),
       duration: DAY_INTRO_MS,
       startsGame: true,
     };
+    clearFieldFood(fieldId);
+    processedFieldDay[String(fieldId)] = 1;
+    shared.started = true;
+  } else {
+    st.pause = { active: false, day: st.day, votes: {} };
   }
 
-  shared.pause = { active: false, day: dayNumber, votes: {} };
+  const log = ensureFieldLogState(fieldId);
+  log.snapshot = null;
+  log.dismissed = false;
+  log.scroll = 0;
+
+  if (fieldId === activeFieldId) {
+    paused = false;
+    localReady = false;
+    syncActiveFieldView();
+  }
+  syncMe();
 }
 
 function beginLobbyPause() {
+  const st = activeFieldState();
   if (!shareConnected) {
-    shared.started = true;
+    st.started = true;
     return;
   }
-  if (shared.started || dayIntroActive()) return;
+  if (st.started || fieldIntroActive(activeFieldId)) return;
 
-  const intro = shared.dayIntro;
+  const intro = st.dayIntro;
   if (intro && intro.startsGame) return;
 
-  const p = shared.pause;
-  if (p && p.active) return;
+  const p = st.pause;
+  if (p && p.active && p.day === st.day) return;
 
-  const day = typeof shared.day === 'number' ? shared.day : dayNumber;
-  shared.pause = { active: true, day, votes: {}, initial: true };
+  const day = st.day | 0;
+  st.pause = { active: true, day, votes: {}, initial: true };
   paused = true;
   pauseDay = day;
   localReady = false;
@@ -656,8 +871,27 @@ function isDayLeader() {
   return ids.length > 0 && ids[0] === window.shareClientId;
 }
 
+function processFieldDayChanges(fieldId) {
+  const key = String(fieldId | 0);
+  const st = ensureFieldState(fieldId);
+  if (processedFieldDay[key] == null) {
+    processedFieldDay[key] = st.day | 0;
+    return;
+  }
+  let processed = processedFieldDay[key] | 0;
+  while (processed < (st.day | 0)) {
+    const endedDay = processed;
+    processed += 1;
+    processColonyDayEndForField(fieldId, endedDay);
+    processedFieldDay[key] = processed;
+  }
+}
+
 function updateSharedDayClock(dt) {
-  if (!shareConnected) return;
+  if (!shareConnected) {
+    syncActiveFieldView();
+    return;
+  }
 
   // Normalize old shared rooms that still carry unsupported speeds.
   if (shared.timeScale !== 1 && shared.timeScale !== 5 && shared.timeScale !== 10) {
@@ -665,129 +899,49 @@ function updateSharedDayClock(dt) {
   }
   const scale = shared.timeScale;
   const leader = isDayLeader();
-  const now = millis() / 1000;
-  const sharedPaused = !!(shared.pause && shared.pause.active);
-  const introActive = dayIntroActive();
 
-  // The room clock waits for the first Otto to be placed, then for the lobby
-  // vote to finish and the first day intro to play.
-  if (!shared.started) {
-    const intro = shared.dayIntro;
-    if (intro && intro.startsGame && !dayIntroActive()) {
-      if (leader) {
-        shared.started = true;
-        shared.day = 1;
-        shared.dayElapsed = 0;
-        shared.food = {};
-        shared.foodSeedDay = 0;
-        shared.foodSeeds = {};
-        shared.pause = { active: false, day: 1, votes: {} };
-        shared.dayIntro = null;
-      }
-      dayNumber = 1;
-      dayClock = 0;
-      paused = false;
-      localReady = false;
-      wasPausedForClock = true;
-      wasDayLeader = leader;
-      return;
-    }
+  for (let fieldId = 0; fieldId <= 9; fieldId++) {
+    const st = ensureFieldState(fieldId);
+    processFieldDayChanges(fieldId);
+    if (!st.started) continue;
+    if (playerIdsForField(fieldId).length === 0) continue;
 
-    dayClock = 0;
-    lastElapsedAt = now;
-    wasPausedForClock = true;
-    wasDayLeader = leader;
-    return;
-  }
+    const pausedHere = !!(
+      st.pause &&
+      st.pause.active &&
+      st.pause.day === st.day
+    );
+    if (pausedHere || fieldIntroActive(fieldId)) continue;
 
-  // Adopt a day change from the room, and run this colony's end-of-day work
-  // exactly once for that shared day.
-  if (typeof shared.day === 'number' && shared.day !== dayNumber) {
-    const endedDay = dayNumber;
-    dayNumber = shared.day;
-    dayClock = typeof shared.dayElapsed === 'number' ? shared.dayElapsed : 0;
-    lastSyncedElapsed = dayClock;
-    lastElapsedAt = now;
-    processColonyDayEnd(endedDay);
-    // Auto-skip can close the pause before a slower phone sees it. Place this
-    // phone's queued Otto on the day change instead, so it is never lost.
-    if (placementQueued) commitQueuedPlacement();
-  }
+    if (!leader) continue;
 
-  if (paused || sharedPaused || introActive) {
-    dayClock = typeof shared.dayElapsed === 'number' ? shared.dayElapsed : dayClock;
-    lastElapsedAt = now;
-    wasPausedForClock = true;
-    wasDayLeader = leader;
-    return;
-  }
+    st.dayElapsed = numberOr(st.dayElapsed, 0) + dt * scale;
+    if (st.dayElapsed < DAY_SECONDS) continue;
 
-  if (wasPausedForClock) {
-    dayClock = typeof shared.dayElapsed === 'number' ? shared.dayElapsed : 0;
-    lastSyncedElapsed = dayClock;
-    lastElapsedAt = now;
-    clockSyncTimer = 0;
-    wasPausedForClock = false;
-  }
-
-  if (leader) {
-    if (!wasDayLeader && typeof shared.dayElapsed === 'number') {
-      dayClock = shared.dayElapsed;
-      lastSyncedElapsed = dayClock;
-      lastElapsedAt = now;
-    }
-
-    if (scale !== lastSeenTimeScale) {
-      lastSeenTimeScale = scale;
-      shared.dayElapsed = Math.round(dayClock * 100) / 100;
-      clockSyncTimer = 0;
-    }
-
-    dayClock += dt * scale;
-    clockSyncTimer += dt;
-    if (clockSyncTimer >= 0.5) {
-      clockSyncTimer = 0;
-      shared.dayElapsed = Math.round(dayClock * 100) / 100;
-    }
-
-    if (dayClock >= DAY_SECONDS) {
-      const prevDay = typeof shared.day === 'number' ? shared.day : dayNumber;
-      const next = prevDay + 1;
-      shared.dayIntro = {
-        token: `day-${next}`,
-        from: prevDay,
-        to: next,
-        at: Date.now(),
-        duration: DAY_INTRO_MS,
-        startsGame: false,
-      };
-      shared.day = next;
-      shared.dayElapsed = 0;
-      shared.food = {};
-      shared.foodSeeds = {};
-      shared.pause = { active: true, day: next, votes: {} };
-      dayNumber = next;
-      dayClock = 0;
-      lastSyncedElapsed = 0;
-      lastElapsedAt = now;
-      paused = true;
-      wasPausedForClock = true;
-      processColonyDayEnd(prevDay);
-      if (placementQueued) commitQueuedPlacement();
-    }
-  } else {
+    const prevDay = st.day | 0;
+    const next = prevDay + 1;
+    st.dayIntro = {
+      token: `field-${fieldId}-day-${next}`,
+      from: prevDay,
+      to: next,
+      at: Date.now(),
+      duration: DAY_INTRO_MS,
+      startsGame: false,
+    };
+    st.day = next;
+    st.dayElapsed = 0;
+    st.pause = { active: true, day: next, votes: {} };
+    clearFieldFood(fieldId);
+    processFieldDayChanges(fieldId);
     if (
-      typeof shared.dayElapsed === 'number' &&
-      shared.dayElapsed !== lastSyncedElapsed
+      placementQueued &&
+      (queuedPlacement.fieldId | 0) === (fieldId | 0)
     ) {
-      lastSyncedElapsed = shared.dayElapsed;
-      lastElapsedAt = now;
+      commitQueuedPlacement();
     }
-    dayClock = lastSyncedElapsed + (now - lastElapsedAt) * scale;
-    if (dayClock < 0) dayClock = 0;
   }
 
-  wasDayLeader = leader;
+  syncActiveFieldView();
 }
 
 function resetTracking() {
@@ -834,11 +988,11 @@ function resetTracking() {
   paused = false;
   pauseDay = 0;
   localReady = false;
-  dayLogSnapshot = null;
-  dayLogDismissed = false;
   dayLogScroll = 0;
   dayLogDrag = null;
-  resetDayLog();
+  resetAllFieldLogs();
+  processedFieldDay = {};
+  seenFieldIntroTokens.clear();
   dayIntroVisible = null;
   dayIntroLocalStart = 0;
   seenDayIntroToken = null;
@@ -1190,16 +1344,13 @@ function mutateStats(parent) {
 
 // ------------------------------------------------------------- daily log
 
-function resetDayLog() {
-  dayLog = [];
-  dayLogCounts = {
-    born: 0,
-    starved: 0,
-    killed: 0,
-    lost: 0,
-    burns: 0,
-    mutations: 0,
-  };
+function resetDayLog(fieldId = activeFieldId) {
+  const log = ensureFieldLogState(fieldId);
+  log.entries = [];
+  log.counts = zeroLogCounts();
+  log.snapshot = null;
+  log.dismissed = false;
+  log.scroll = 0;
 }
 
 // Names go into the log without a birth number. Duplicate names get a 2, 3,
@@ -1219,29 +1370,50 @@ function dayLogOttoName(target, local = true) {
   return ottoDisplayName(o, { remote: !local });
 }
 
-function logDayEvent(text, tone = 'note', countKey = null) {
-  dayLog.push({ text, tone });
-  if (dayLog.length > 80) dayLog.shift();
-  if (countKey && dayLogCounts[countKey] != null) {
-    dayLogCounts[countKey] += 1;
+function logDayEvent(a, b, c, d) {
+  let fieldId = activeFieldId;
+  let text;
+  let tone = 'note';
+  let countKey = null;
+  if (typeof a === 'number') {
+    fieldId = a;
+    text = b;
+    tone = c == null ? 'note' : c;
+    countKey = d == null ? null : d;
+  } else {
+    text = a;
+    tone = b == null ? 'note' : b;
+    countKey = c == null ? null : c;
+  }
+
+  const log = ensureFieldLogState(fieldId);
+  log.entries.push({ text, tone });
+  if (log.entries.length > 80) log.entries.shift();
+  if (countKey && log.counts[countKey] != null) {
+    log.counts[countKey] += 1;
   }
 }
 
-function buildDayLogSnapshot(endedDay, showEmpty = false) {
-  const total = Object.values(dayLogCounts).reduce((a, b) => a + b, 0);
-  if (!showEmpty && !dayLog.length && total === 0) {
-    dayLogSnapshot = null;
+function buildFieldLogSnapshot(fieldId, endedDay, showEmpty = false) {
+  const log = ensureFieldLogState(fieldId);
+  const total = Object.values(log.counts).reduce((a, b) => a + b, 0);
+  if (!showEmpty && !log.entries.length && total === 0) {
+    log.snapshot = null;
   } else {
-    dayLogSnapshot = {
+    log.snapshot = {
       day: endedDay,
-      entries: dayLog.slice(),
-      counts: { ...dayLogCounts },
+      entries: log.entries.slice(),
+      counts: { ...log.counts },
     };
   }
-  dayLogDismissed = false;
-  dayLogScroll = 0;
-  dayLogDrag = null;
-  resetDayLog();
+  log.dismissed = false;
+  log.scroll = 0;
+  log.entries = [];
+  log.counts = zeroLogCounts();
+}
+
+function buildDayLogSnapshot(endedDay, showEmpty = false) {
+  buildFieldLogSnapshot(activeFieldId, endedDay, showEmpty);
 }
 
 // --------------------------------------------------------------- examine view
@@ -1827,6 +1999,10 @@ function draw() {
     }
 
     updateField(dt);
+    if (field.ok) {
+      const camScale = fieldScreenScale(0, 0).avg;
+      if (isFinite(camScale) && camScale > 0) lastCameraFieldScale = camScale;
+    }
     if (field.ok && !fieldEntered) enterField();
 
     if (marker.found) {
@@ -1841,7 +2017,7 @@ function draw() {
   updateRemote(dt);
   updateExamine(dt);
 
-  if (!paused && !dayIntroActive() && (!shareConnected || shared.started)) {
+  if (!shareConnected || anyFieldStarted()) {
     // Full-simulation speed boost. Substepping keeps movement and collisions
     // stable when the day clock is running at 5×.
     const activeTimeScale = shareConnected && typeof shared.timeScale === 'number'
@@ -1851,11 +2027,10 @@ function draw() {
     const steps = constrain(Math.ceil(simDt / 0.05), 1, 40);
     const stepDt = simDt / steps;
     for (let i = 0; i < steps; i++) {
-      if (fieldEntered && field.ok) updateBehaviour(stepDt, false);
+      if (fieldEntered) updateBehaviour(stepDt, false);
       updateFood(stepDt);
-      if (paused) break;
     }
-    if (fieldEntered && field.ok) syncMe();
+    if (fieldEntered) syncMe();
   }
 
   if (cameraOff) drawNoCamGround();
@@ -2001,6 +2176,9 @@ function scanForMarker() {
     field.ok = false;
     field.corners = null;
     saveViewPreferences();
+    syncActiveFieldView();
+    dayLogDrag = null;
+    dayIntroVisible = null;
   }
   marker.corners = fieldCorners;
   marker.detectedCorners = screenCorners;
@@ -2230,9 +2408,10 @@ function setArucoFieldSpan(value, opts = {}) {
 function enterField() {
   fieldEntered = true;
   fieldLock = 0;
-  dayClock = 0;
-  if (ottos.length) {
-    const first = ottos[0];
+  const first = ottos.find(
+    (o) => (o.fieldId | 0) === activeFieldId
+  );
+  if (first) {
     first.pos.x = 0;
     first.pos.y = 0;
     first.mode = 'wander';
@@ -2250,6 +2429,13 @@ function updateBehaviour(dt, sync = true) {
   simClock += dt;
 
   for (const o of ottos) {
+    const fst = ensureFieldState(o.fieldId);
+    const fieldRunning =
+      fst.started &&
+      !(fst.pause && fst.pause.active && fst.pause.day === fst.day) &&
+      !fieldIntroActive(o.fieldId);
+    if (!fieldRunning) continue;
+
     if (o.dead) {
       o.death += dt;
       o.pop *= Math.exp(-dt / 0.18);
@@ -2295,15 +2481,31 @@ function updateBehaviour(dt, sync = true) {
 
 // Colony-only end-of-day work. In a shared room every phone runs this once
 // when the shared day advances; the day counter itself is shared.
-function processColonyDayEnd(endedDay = dayNumber) {
-  clearStatusEffects();
-  const parents = [];
-  const colonyWasPresent = ottos.length > 0;
+function clearFieldStatusEffects(fieldId) {
+  for (const o of ottos) {
+    if ((o.fieldId | 0) === (fieldId | 0)) o.burns = {};
+  }
+  for (const r of remote.values()) {
+    if ((r.fieldId | 0) !== (fieldId | 0)) continue;
+    r.burning = false;
+    r.burnStacks = 0;
+    r.burnFraction = 0;
+  }
+}
 
-  // Any Otto that did not eat its daily requirement starves and is removed.
-  // Survivors at two days' food become parents; the rest simply carry on.
+function processColonyDayEndForField(fieldId, endedDay) {
+  const fieldKey = fieldId | 0;
+  clearFieldStatusEffects(fieldKey);
+  const parents = [];
+  const colonyWasPresent = ottos.some(
+    (o) => (o.fieldId | 0) === fieldKey
+  );
+
+  // Any local Otto in this field that did not eat its daily requirement
+  // starves and is removed.
   for (let i = ottos.length - 1; i >= 0; i--) {
     const o = ottos[i];
+    if ((o.fieldId | 0) !== fieldKey) continue;
     if (o.dead) continue;
     const need = energyRequirementFor(o.stats.size);
     if (o.energy < need) {
@@ -2311,6 +2513,7 @@ function processColonyDayEnd(endedDay = dayNumber) {
       o.dead = true;
       ottos.splice(i, 1);
       logDayEvent(
+        fieldKey,
         `${dayLogOttoName(o)} starved`,
         'bad',
         'starved'
@@ -2320,37 +2523,60 @@ function processColonyDayEnd(endedDay = dayNumber) {
     if (o.energy >= need * ENERGY_STORE_MULT) parents.push(o);
   }
 
-  // Close the book on the day that just ended, then start a fresh log. Births
-  // happen after this point, so they belong to the new day.
-  buildDayLogSnapshot(endedDay, colonyWasPresent);
+  // Close the book on the ended day, then start a fresh log for the new day.
+  buildFieldLogSnapshot(fieldKey, endedDay, colonyWasPresent);
 
-  const before = ottos.length;
+  const before = ottos.filter((o) => (o.fieldId | 0) === fieldKey).length;
   for (const parent of parents) reproduce(parent);
 
-  for (const o of ottos) o.energy = 0;
-  if (storedOttos.length) {
-    for (const o of storedOttos) o.energy = 0;
-    saveStoredOttos();
+  for (const o of ottos) {
+    if ((o.fieldId | 0) === fieldKey) o.energy = 0;
   }
+  let storedChanged = false;
+  for (const o of storedOttos) {
+    if ((o.fieldId | 0) !== fieldKey) continue;
+    o.energy = 0;
+    storedChanged = true;
+  }
+  if (storedChanged) saveStoredOttos();
 
-  if (ottos.length > before) {
+  const after = ottos.filter((o) => (o.fieldId | 0) === fieldKey).length;
+  if (after > before) {
     separateOttos();
     for (const o of ottos) {
+      if ((o.fieldId | 0) !== fieldKey) continue;
       o.think = 0;
       o.target = null;
       o.wander = null;
     }
   }
 
-  // Send the cleared status effects and any newborn mutations immediately,
-  // even though simulation is paused at the day boundary.
   syncMe();
 }
 
-// Solo day end: colony work plus the local day/pause transition.
+function processColonyDayEnd(endedDay = dayNumber) {
+  processColonyDayEndForField(activeFieldId, endedDay);
+}
+
+// Solo day end: colony work plus the local field day/pause transition.
 function endOfDay() {
-  processColonyDayEnd(dayNumber);
-  dayNumber += 1;
+  const st = activeFieldState();
+  const prev = st.day | 0;
+  processColonyDayEndForField(activeFieldId, prev);
+  st.day = prev + 1;
+  st.dayElapsed = 0;
+  st.pause = { active: true, day: st.day, votes: {} };
+  st.dayIntro = {
+    token: `field-${activeFieldId}-day-${st.day}`,
+    from: prev,
+    to: st.day,
+    at: Date.now(),
+    duration: DAY_INTRO_MS,
+    startsGame: false,
+  };
+  clearFieldFood(activeFieldId);
+  processedFieldDay[String(activeFieldId)] = st.day;
+  syncActiveFieldView();
   localFood = {};
   paused = true;
   pauseDay = dayNumber;
@@ -2382,11 +2608,17 @@ function reproduce(parent) {
   parent.pop = 1;
   ottos.push(child);
 
-  logDayEvent(`${dayLogOttoName(child)} born`, 'good', 'born');
+  logDayEvent(
+    child.fieldId | 0,
+    `${dayLogOttoName(child)} born`,
+    'good',
+    'born'
+  );
   for (const key of child.mutations) {
     const def = MUTATION_BY_KEY[key];
     if (!def) continue;
     logDayEvent(
+      child.fieldId | 0,
       `${dayLogOttoName(child)} mutated: ${def.label}`,
       'mut',
       'mutations'
@@ -2833,6 +3065,7 @@ function updateBurns(o, dt) {
       if (o.hp <= 0) {
         markOttoDead(o);
         logDayEvent(
+          o.fieldId | 0,
           `${dayLogOttoName(o)} burned out`,
           'bad',
           'lost'
@@ -2893,6 +3126,7 @@ function receiveIncomingAttack(o) {
   if (o.hp <= 0) {
     markOttoDead(o);
     logDayEvent(
+      o.fieldId | 0,
       `${dayLogOttoName(o)} was killed by ${dayLogOttoName(attacker, false)}`,
       'bad',
       'lost'
@@ -2900,6 +3134,7 @@ function receiveIncomingAttack(o) {
   } else if (hasMutation(attacker, 'fire')) {
     if (applyBurn(o, attacker.id, hitDamage)) {
       logDayEvent(
+        o.fieldId | 0,
         `${dayLogOttoName(o)} was set ablaze`,
         'warn',
         'burns'
@@ -2929,6 +3164,7 @@ function fightIfTouching(o) {
       foe.loggedDeath = true;
       foe.deadTime = 0;
       logDayEvent(
+        o.fieldId | 0,
         `${dayLogOttoName(o)} killed ${dayLogOttoName(foe, false)}`,
         'good',
         'killed'
@@ -2937,6 +3173,7 @@ function fightIfTouching(o) {
     if (o.hp <= 0) {
       markOttoDead(o);
       logDayEvent(
+        o.fieldId | 0,
         `${dayLogOttoName(o)} was killed by ${dayLogOttoName(foe, false)}`,
         'bad',
         'lost'
@@ -3111,7 +3348,7 @@ function setFoodPerColony(value) {
 // Food is reset once per day per active field. There is no continuous
 // timer-based topping up anymore.
 function updateFood(dt) {
-  if (paused || !shareConnected || !shared.started) return;
+  if (!shareConnected) return;
 
   // Only the day leader seeds, so multiple phones cannot overwrite the
   // room's food layout.
@@ -3120,13 +3357,15 @@ function updateFood(dt) {
 
   const fields = fieldIdsInPlay();
   for (const fieldId of fields) {
+    const st = ensureFieldState(fieldId);
+    if (!st.started) continue;
     const key = String(fieldId | 0);
-    if (shared.foodSeeds[key] === shared.day) continue;
+    if (shared.foodSeeds[key] === st.day) continue;
     const colonies = Math.max(1, fieldColonyCount(fieldId));
     const fresh = {};
     seedFood(fresh, currentFoodPerColony() * colonies);
     shared.food[key] = fresh;
-    shared.foodSeeds[key] = shared.day;
+    shared.foodSeeds[key] = st.day;
   }
 }
 
@@ -3140,6 +3379,100 @@ function seedFood(store, howMany) {
     };
   }
 }
+
+function castLocalYesForField(fieldId) {
+  if (!shareConnected || !window.shareClientId) return;
+  const st = ensureFieldState(fieldId);
+  const p = st.pause;
+  if (!p || !p.active || p.day !== st.day) return;
+  if (!playerIdsForField(fieldId).includes(window.shareClientId)) return;
+
+  const votes = Object.assign({}, p.votes || {});
+  votes[window.shareClientId] = true;
+  const next = { active: true, day: st.day, votes };
+  if (p.resumeAt) next.resumeAt = p.resumeAt;
+  if (p.forced) next.forced = true;
+  if (p.initial) next.initial = true;
+  st.pause = next;
+  if (fieldId === activeFieldId) localReady = true;
+}
+
+function updateFieldPauses() {
+  if (!shareConnected) {
+    syncActiveFieldView();
+    return;
+  }
+
+  for (let fieldId = 0; fieldId <= 9; fieldId++) {
+    const st = ensureFieldState(fieldId);
+    let p = st.pause;
+    if (!p || !p.active || p.day !== st.day) continue;
+
+    if (
+      placementQueued &&
+      (queuedPlacement.fieldId | 0) === (fieldId | 0)
+    ) {
+      commitQueuedPlacement();
+    }
+
+    const localInField = hasLivingOttoInField(ottos, fieldId);
+    const introHere = fieldIntroActive(fieldId);
+    const inactiveField = fieldId !== activeFieldId;
+    const autoVoteThisField =
+      inactiveField || (autoSkipDay && !p.initial);
+    if (
+      autoVoteThisField &&
+      !p.forced &&
+      localInField &&
+      !introHere &&
+      Date.now() >=
+        (inactiveField ? 0 : placementRevealUntil) &&
+      window.shareClientId &&
+      !(p.votes && p.votes[window.shareClientId])
+    ) {
+      castLocalYesForField(fieldId);
+    }
+
+    if (introHere) continue;
+    p = st.pause;
+    if (!p || !p.active || p.day !== st.day) continue;
+
+    const tally = pauseTally(p.votes, fieldId);
+    if (tally.needed > 0 && tally.have >= tally.needed) {
+      finishPauseVoteForField(p, fieldId);
+      continue;
+    }
+
+    if (tally.majority) {
+      if (!p.resumeAt) {
+        st.pause = {
+          active: true,
+          day: st.day,
+          votes: Object.assign({}, p.votes || {}),
+          resumeAt: Date.now() + 10000,
+          forced: !!p.forced,
+          initial: !!p.initial,
+        };
+        p = st.pause;
+      }
+      if (p.resumeAt && Date.now() >= p.resumeAt) {
+        finishPauseVoteForField(p, fieldId);
+      }
+    } else if (p.resumeAt) {
+      st.pause = {
+        active: true,
+        day: st.day,
+        votes: Object.assign({}, p.votes || {}),
+        forced: !!p.forced,
+        initial: !!p.initial,
+      };
+    }
+  }
+
+  syncActiveFieldView();
+}
+
+
 
 // --------------------------------------------------------------------- share
 
@@ -3277,75 +3610,7 @@ function updateRemote(dt) {
     }
   }
 
-  // Sync the shared pause state. A simple majority starts a 10-second resume
-  // countdown; the day only resumes when that timer expires.
-  if (shareConnected && shared.pause && typeof shared.pause === 'object') {
-    let p = shared.pause;
-    if (p.active && p.day === dayNumber) {
-      if (!paused) {
-        paused = true;
-        pauseDay = dayNumber;
-        localReady = false;
-      }
-      // A queued placement lands at the start of the pause, before this
-      // phone can auto-vote the day away.
-      if (placementQueued) commitQueuedPlacement();
-
-      // Auto-skip means this player's YES is cast automatically each day, but
-      // hold the pause briefly after a placement so the new Otto is visible
-      // before the next day starts.
-      if (
-        autoSkipDay &&
-        !p.forced &&
-        !p.initial &&
-        !dayIntroActive() &&
-        Date.now() >= placementRevealUntil &&
-        shareClientId &&
-        !(p.votes && p.votes[shareClientId])
-      ) {
-        castLocalYes();
-      }
-
-      if (!dayIntroActive()) {
-        p = shared.pause || p;
-        const votes = Object.assign({}, p.votes || {});
-        const tally = pauseTally(p.votes);
-        const needed = tally.needed;
-        const have = tally.have;
-
-        if (needed > 0 && have >= needed) {
-          // Unanimous vote: resume immediately, no countdown.
-          finishPauseVote(p);
-        } else if (tally.majority) {
-          if (!p.resumeAt) {
-            shared.pause = {
-              active: true,
-              day: dayNumber,
-              votes: Object.assign({}, votes),
-              resumeAt: Date.now() + 10000,
-              forced: !!p.forced,
-              initial: !!p.initial,
-            };
-            p = shared.pause;
-          }
-          if (p.resumeAt && Date.now() >= p.resumeAt) {
-            finishPauseVote(p);
-          }
-        } else if (p.resumeAt) {
-          // A new participant lowered the majority; cancel the countdown.
-          shared.pause = {
-            active: true,
-            day: dayNumber,
-            votes: Object.assign({}, votes),
-            forced: !!p.forced,
-            initial: !!p.initial,
-          };
-        }
-      }
-    } else if (!p.active || p.day !== dayNumber) {
-      paused = false;
-    }
-  }
+  updateFieldPauses();
 
   for (const [id, r] of remote) {
     if (r.dev) {
@@ -3400,6 +3665,7 @@ function awardKill(foe) {
   healOtto(victor);
   victor.pop = 1;
   logDayEvent(
+    victor.fieldId | 0,
     `${dayLogOttoName(victor)} killed ${dayLogOttoName(foe, false)}`,
     'good',
     'killed'
@@ -3487,7 +3753,7 @@ function drawPauseOverlay() {
     return;
   }
 
-  if (dayIntroActive()) {
+  if (fieldIntroActive(activeFieldId)) {
     yesHit = null;
     return;
   }
@@ -3519,7 +3785,8 @@ function drawPauseOverlay() {
   textAlign(LEFT, TOP);
   fill(240, 252, 255, 235);
   textSize(s * 0.85);
-  const lobby = !shared.started;
+  const activeState = activeFieldState();
+  const lobby = !activeState.started;
   text(
     lobby ? 'LOBBY · READY' : `DAY ${dayNumber} · PAUSED`,
     cardX + 10,
@@ -3527,8 +3794,8 @@ function drawPauseOverlay() {
   );
 
   if (shareConnected) {
-    const p = shared.pause || {};
-    const tally = pauseTally(p.votes);
+    const p = activeState.pause || {};
+    const tally = pauseTally(p.votes, activeFieldId);
     const needed = tally.needed;
     const have = tally.have;
     const majority = tally.majority;
@@ -3599,11 +3866,12 @@ function drawPauseOverlay() {
 // --------------------------------------------------------------- day log ui
 
 function dayLogVisible() {
+  const log = activeFieldLog();
   return !!(
-    dayLogSnapshot &&
+    log.snapshot &&
     paused &&
-    !dayIntroActive() &&
-    !dayLogDismissed &&
+    !fieldIntroActive(activeFieldId) &&
+    !log.dismissed &&
     !allocationActive &&
     !storageOpen &&
     !placementActive &&
@@ -3628,7 +3896,8 @@ function drawDayLog() {
   dayLogScrollMax = 0;
   if (!dayLogVisible()) return;
 
-  const snap = dayLogSnapshot;
+  const log = activeFieldLog();
+  const snap = log.snapshot;
   const counts = snap.counts || {};
   const s = constrain(width * 0.031, 10, 16);
   const pad = s * 1.2;
@@ -3710,7 +3979,7 @@ function drawDayLog() {
   const textW = innerW - (scrollable ? scrollbarW + s * 0.8 : 0);
   const maxScroll = Math.max(0, contentH - viewH);
   dayLogScrollMax = maxScroll;
-  dayLogScroll = constrain(dayLogScroll, 0, maxScroll);
+  log.scroll = constrain(log.scroll, 0, maxScroll);
   dayLogView = { x: left, y: viewY, w: innerW, h: viewH };
 
   const tones = {
@@ -3728,7 +3997,7 @@ function drawDayLog() {
     ctx.rect(left, viewY, innerW, viewH);
     ctx.clip();
     textSize(entrySize);
-    let ey = viewY - dayLogScroll;
+    let ey = viewY - log.scroll;
     for (const entry of entries) {
       if (ey + lineH >= viewY && ey <= viewY + viewH) {
         const tone = tones[entry.tone] || tones.note;
@@ -3753,7 +4022,7 @@ function drawDayLog() {
     const thumbH = Math.max(s * 1.8, viewH * (viewH / contentH));
     const travel = viewH - thumbH;
     const thumbY =
-      viewY + travel * (maxScroll > 0 ? dayLogScroll / maxScroll : 0);
+      viewY + travel * (maxScroll > 0 ? log.scroll / maxScroll : 0);
     fill(126, 255, 190, 175);
     rect(sbX, thumbY, scrollbarW, thumbH, scrollbarW / 2);
   }
@@ -4120,6 +4389,8 @@ function loadViewPreferences() {
     if (Number.isFinite(saved) && saved >= 0 && saved <= 9) {
       manualFieldId = saved;
     }
+    const scale = parseFloat(localStorage.getItem(CAMERA_SCALE_KEY));
+    if (Number.isFinite(scale) && scale > 0) lastCameraFieldScale = scale;
   } catch (e) {
     // Preferences are optional.
   }
@@ -4130,6 +4401,9 @@ function saveViewPreferences() {
   try {
     localStorage.setItem(CAMERA_MODE_KEY, cameraOff ? 'off' : 'on');
     localStorage.setItem(FIELD_ID_KEY, String(manualFieldId));
+    if (lastCameraFieldScale > 0) {
+      localStorage.setItem(CAMERA_SCALE_KEY, String(lastCameraFieldScale));
+    }
   } catch (e) {
     // Preferences are optional.
   }
@@ -4141,6 +4415,9 @@ function setManualFieldId(value) {
   manualFieldId = next;
   if (cameraOff) activeFieldId = next;
   saveViewPreferences();
+  syncActiveFieldView();
+  dayLogDrag = null;
+  dayIntroVisible = null;
   return true;
 }
 
@@ -4205,6 +4482,20 @@ function toggleCameraMode() {
     marker.found = false;
     fieldLock = 1;
     fieldEntered = true;
+
+    const previousZoom = noCamView.zoom;
+    noCamView.zoom = 1;
+    applyNoCamFieldTransform();
+    const naturalScale = fieldScreenScale(0, 0).avg;
+    if (lastCameraFieldScale > 0 && naturalScale > 0) {
+      noCamView.zoom = constrain(
+        lastCameraFieldScale / naturalScale,
+        0.5,
+        3
+      );
+    } else {
+      noCamView.zoom = previousZoom;
+    }
     applyNoCamFieldTransform();
   }
 }
@@ -4242,7 +4533,7 @@ function noCamGesturesAllowed() {
     !allocationActive &&
     !placementActive &&
     !examineClone &&
-    !dayIntroActive()
+    !fieldIntroActive(activeFieldId)
   );
 }
 
@@ -4330,7 +4621,8 @@ function storeOtto(o) {
   if (ottos.length === 0) {
     storageOpen = true;
     storageDismissed = false;
-    storageSelectedId = o.id;
+    storageSelectedId = null;
+    storagePage = 0;
     storageDiscardArmed = false;
     colonyLost = false;
   }
@@ -4364,7 +4656,7 @@ function placeStoredOtto(fx, fy) {
   o.chaseIgnoreUntil = 0;
   o.chaseStartDist = 0;
   o.chaseElapsed = 0;
-  o.spawn = paused || !shared.started ? 1 : 0;
+  o.spawn = paused || !activeFieldState().started ? 1 : 0;
   o.dead = false;
   o.death = 0;
   ottos.push(o);
@@ -4401,7 +4693,7 @@ function placeNewOttoAt(fx, fy) {
   placed.name = cleanOttoName(pendingName) || randomOttoName(placed.id);
   placed.founder = pendingFounder === true || placed.id === 1;
   placed.fieldId = pendingFieldId | 0;
-  placed.spawn = paused || !shared.started ? 1 : 0;
+  placed.spawn = paused || !activeFieldState().started ? 1 : 0;
   ottos.push(placed);
   if (placed.founder) saveFounderProfile(placed);
   colonySpawned = true;
@@ -6832,17 +7124,13 @@ function setTimeScale(scale) {
 
 function forcedPauseActive() {
   if (shareConnected) {
-    return !!(
-      shared.pause &&
-      shared.pause.active &&
-      shared.pause.forced
-    );
+    const p = activeFieldState().pause;
+    return !!(p && p.active && p.forced);
   }
   return paused;
 }
 
 function toggleForcePauseAll() {
-  const day = typeof shared.day === 'number' ? shared.day : dayNumber;
   if (!shareConnected) {
     paused = !paused;
     pauseDay = dayNumber;
@@ -6850,16 +7138,30 @@ function toggleForcePauseAll() {
     return;
   }
 
-  if (forcedPauseActive()) {
-    shared.pause = { active: false, day, votes: {} };
-    paused = false;
-    localReady = false;
-  } else {
-    shared.pause = { active: true, day, votes: {}, forced: true };
-    paused = true;
-    pauseDay = day;
-    localReady = false;
+  let anyForced = false;
+  for (let fieldId = 0; fieldId <= 9; fieldId++) {
+    const st = ensureFieldState(fieldId);
+    if (st.started && st.pause && st.pause.active && st.pause.forced) {
+      anyForced = true;
+      break;
+    }
   }
+
+  for (let fieldId = 0; fieldId <= 9; fieldId++) {
+    const st = ensureFieldState(fieldId);
+    if (!st.started) continue;
+    if (anyForced) {
+      st.pause = { active: false, day: st.day, votes: {} };
+    } else {
+      st.pause = {
+        active: true,
+        day: st.day,
+        votes: {},
+        forced: true,
+      };
+    }
+  }
+  syncActiveFieldView();
 }
 
 function updateSharedDevState() {
@@ -6905,14 +7207,6 @@ function forceLobbyReset() {
     (typeof shared.lobbyResetId === 'number' ? shared.lobbyResetId : 0) + 1;
   lastLobbyResetId = nextId;
   shared.lobbyResetId = nextId;
-  shared.day = 1;
-  shared.dayElapsed = 0;
-  shared.food = {};
-  shared.foodSeedDay = 0;
-  shared.foodSeeds = {};
-  shared.started = false;
-  shared.pause = { active: false, day: 0, votes: {} };
-  shared.dayIntro = null;
   applyLobbyReset();
 }
 
@@ -6941,11 +7235,11 @@ function applyLobbyReset() {
   paused = false;
   pauseDay = 0;
   localReady = false;
-  dayLogSnapshot = null;
-  dayLogDismissed = false;
+  resetAllFieldStates();
   dayLogScroll = 0;
   dayLogDrag = null;
-  resetDayLog();
+  resetAllFieldLogs();
+  seenFieldIntroTokens.clear();
   dayIntroVisible = null;
   dayIntroLocalStart = 0;
   seenDayIntroToken = null;
@@ -7022,8 +7316,14 @@ function drawHud() {
   textSize(s * 0.55);
   text('YOU', swX + s * 0.55, 16 + s * 2.95 + 1);
 
-  // Day progress timer.
-  const dayProgress = paused ? 1 : constrain(dayClock / DAY_SECONDS, 0, 1);
+  // Day progress timer for the active field.
+  const activeHudState = activeFieldState();
+  const dayStarted = activeHudState.started;
+  const dayProgress = !dayStarted
+    ? 0
+    : paused
+    ? 1
+    : constrain(dayClock / DAY_SECONDS, 0, 1);
   const barW = Math.min(width * 0.42, s * 18);
   const barH = s * 0.42;
   const barX = 18;
@@ -7031,13 +7331,23 @@ function drawHud() {
   noStroke();
   fill(255, 255, 255, 34);
   rect(barX, barY, barW, barH, barH / 2);
-  fill(paused ? color(255, 200, 110, 200) : color(126, 255, 190, 200));
+  fill(
+    !dayStarted
+      ? color(140, 230, 255, 160)
+      : paused
+      ? color(255, 200, 110, 200)
+      : color(126, 255, 190, 200)
+  );
   rect(barX, barY, barW * dayProgress, barH, barH / 2);
   fill(180, 220, 240, 170);
   textSize(s * 0.55);
   textAlign(LEFT, CENTER);
   text(
-    paused ? 'PAUSED' : `${Math.max(0, Math.ceil(DAY_SECONDS - dayClock))}s`,
+    !dayStarted
+      ? 'LOBBY'
+      : paused
+      ? 'PAUSED'
+      : `${Math.max(0, Math.ceil(DAY_SECONDS - dayClock))}s`,
     barX + barW + 8,
     barY + barH / 2 + 1
   );
@@ -7342,9 +7652,7 @@ function setDevMode(on) {
   if (!devMode) {
     setTimeScale(1);
     if (shareConnected && forcedPauseActive()) {
-      shared.pause = { active: false, day: dayNumber, votes: {} };
-      paused = false;
-      localReady = false;
+      toggleForcePauseAll();
     }
     resetLobbyArmedUntil = 0;
     fieldSliderDrag = false;
@@ -7797,18 +8105,12 @@ function hitRect(r, x, y) {
 }
 
 function castLocalYes() {
-  if (!shareConnected || !paused) return;
-  if (dayIntroActive()) return;
-  if (!playerIds().includes(window.shareClientId)) return;
-  localReady = true;
-  const p = shared.pause || { active: true, day: dayNumber, votes: {} };
-  const votes = Object.assign({}, p.votes || {});
-  if (shareClientId) votes[shareClientId] = true;
-  const next = { active: true, day: dayNumber, votes };
-  if (p.resumeAt) next.resumeAt = p.resumeAt;
-  if (p.forced) next.forced = true;
-  if (p.initial) next.initial = true;
-  shared.pause = next;
+  if (!shareConnected) return;
+  const st = activeFieldState();
+  if (!st.pause || !st.pause.active) return;
+  if (fieldIntroActive(activeFieldId)) return;
+  castLocalYesForField(activeFieldId);
+  syncActiveFieldView();
 }
 
 function mousePressed() {
@@ -7878,12 +8180,15 @@ function mousePressed() {
 
   if (dayLogVisible()) {
     if (hitRect(dayLogCloseHit, mouseX, mouseY)) {
-      dayLogDismissed = true;
+      activeFieldLog().dismissed = true;
       dayLogDrag = null;
       return false;
     }
     if (hitRect(dayLogView, mouseX, mouseY)) {
-      dayLogDrag = { startY: mouseY, startScroll: dayLogScroll };
+      dayLogDrag = {
+        startY: mouseY,
+        startScroll: activeFieldLog().scroll,
+      };
       return false;
     }
     if (hitRect(dayLogHit, mouseX, mouseY)) return false;
@@ -8091,7 +8396,7 @@ function mousePressed() {
 
 function mouseDragged() {
   if (dayLogDrag && dayLogVisible()) {
-    dayLogScroll = constrain(
+    activeFieldLog().scroll = constrain(
       dayLogDrag.startScroll - (mouseY - dayLogDrag.startY),
       0,
       dayLogScrollMax
@@ -8176,7 +8481,11 @@ function mouseWheel(event) {
     hitRect(dayLogView, mouseX, mouseY) &&
     dayLogScrollMax > 0
   ) {
-    dayLogScroll = constrain(dayLogScroll + event.deltaY, 0, dayLogScrollMax);
+    activeFieldLog().scroll = constrain(
+      activeFieldLog().scroll + event.deltaY,
+      0,
+      dayLogScrollMax
+    );
     return false;
   }
 
