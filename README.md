@@ -85,12 +85,13 @@ Every Otto born after the founder gets a new generated name. Names avoid duplica
 
 ## Daily log
 
-When a day ends, the day transition plays and then a large **DAY N LOG** card appears during the pause. It covers this phone's colony and the fights it took part in:
+When a day ends, the day transition plays and then the **DAY N LOG** fills the whole screen during the pause. It covers this phone's colony and the fights it took part in:
 
 - Short counts for births, starvation, kills, losses, burns and mutations.
-- The full event list, scrollable by dragging inside the card or using the mouse wheel.
-- A scrollbar and **DRAG TO SCROLL** hint appear when there are more events than fit.
-- The card is semi-transparent and stays until **CLOSE** is tapped or the day resumes. The centered vote banner stays above the log, so players can start the next day while reading.
+- The full event list, scrollable by dragging inside the log or using the mouse wheel.
+- A scrollbar appears when there are more events than fit.
+- **SETTINGS → DAILY LOG** controls whether the log opens automatically at the end of a day.
+- The **DAY LOG** button beside **STORAGE** opens or hides the log at any pause. Its label changes to **HIDE LOG** while open.
 - Only the current day is kept; the next day starts a fresh log.
 
 ## Main menu and play flow
@@ -101,10 +102,10 @@ The game opens on the main menu: **PLAY**, **SPECTATE**, **INFO** and **SETTINGS
 - **SPECTATE** opens the field wheel and watches the chosen field. You can switch fields and pan/zoom/rotate the board, but cannot vote, place, store, examine, use dev tools, or read the day log. Your Ottos keep running.
 - The hamburger button in the top-left opens the main menu during play or spectate. The field keeps simulating behind the menu.
 - **INFO** explains stats, mutations, and controls.
-- **SETTINGS** contains player name, damage-number and healing-number toggles, compounding, AR camera, auto-skip, fullscreen and dev tools.
-- **SETTINGS → DAMAGE NUMBERS** and **SETTINGS → HEALING NUMBERS** turn each floating-number type on or off separately. **SETTINGS → COMPOUND NUMBERS** chooses whether nearby hits merge into one total or appear as separate numbers. These choices are remembered on that device.
+- **SETTINGS** contains player name, damage-number and healing-number toggles, compounding, daily-log behaviour, AR camera, auto-skip, fullscreen and dev tools. The list scrolls when a device cannot fit every row.
+- **SETTINGS → DAMAGE NUMBERS** and **SETTINGS → HEALING NUMBERS** turn each floating-number type on or off separately. **SETTINGS → COMPOUND NUMBERS** chooses whether nearby hits merge into one total or appear as separate numbers. **SETTINGS → DAILY LOG** controls whether the log opens automatically at day end. These choices are remembered on that device.
 - Hovering a setting on a wide screen shows a short description in a card on the right side of the screen.
-- Lobby starts and day-end resumes use a centered top banner with **START GAME** or **NEXT DAY**, the ready tally and a countdown. The old top-right pause card is replaced by this banner.
+- Lobby starts and day-end resumes use a banner pinned to the very top edge with **START GAME** or **NEXT DAY**, the ready tally and a countdown. It overlaps the HUD and the full-screen day log so it stays visible.
 - The Otto creation screen only shows the **FIELD** picker; AR is controlled from Settings.
 
 ## Player name and scoreboard

@@ -272,7 +272,15 @@ let settingsNameHit = null;
 let settingsDamageHit = null;
 let settingsHealingHit = null;
 let settingsCompoundHit = null;
+let settingsLogHit = null;
 let settingsArHit = null;
+let settingsScroll = 0;
+let settingsScrollMax = 0;
+let settingsDrag = null;
+let settingsViewTop = 0;
+let settingsViewBottom = 0;
+let settingsViewLeft = 0;
+let settingsViewRight = 0;
 let settingsAutoHit = null;
 let settingsFullHit = null;
 let settingsDevHit = null;
@@ -299,6 +307,8 @@ let dayLogCounts = {
 };
 let dayLogSnapshot = null;
 let dayLogDismissed = false;
+let dayLogAutoShow = true;
+let dayLogToggleHit = null;
 let dayLogHit = null;
 let dayLogCloseHit = null;
 let dayLogScroll = 0;
@@ -422,6 +432,7 @@ const USERNAME_KEY = 'otto-username-v1';
 const DAMAGE_NUMBERS_KEY = 'otto-damage-numbers-v1';
 const HEALING_NUMBERS_KEY = 'otto-healing-numbers-v1';
 const COMPOUND_NUMBERS_KEY = 'otto-compound-numbers-v1';
+const DAILY_LOG_KEY = 'otto-daily-log-v1';
 const CAMERA_MODE_KEY = 'otto-camera-mode-v1';
 const FIELD_ID_KEY = 'otto-field-id-v1';
 const CAMERA_SCALE_KEY = 'otto-camera-scale-v1';
@@ -1539,7 +1550,7 @@ function buildFieldLogSnapshot(fieldId, endedDay, showEmpty = false) {
       counts: { ...log.counts },
     };
   }
-  log.dismissed = false;
+  log.dismissed = !dayLogAutoShow;
   log.scroll = 0;
   log.entries = [];
   log.counts = zeroLogCounts();
@@ -2254,10 +2265,10 @@ function draw() {
     }
   }
   drawLobbyOverlays();
-  if (shareConnected) drawPauseOverlay();
   drawPlacementPrompt();
   drawDayIntro();
   drawDayLog();
+  if (shareConnected) drawPauseOverlay();
   drawFullscreenButton();
   drawOttoPrompt();
   drawMainMenu();
@@ -4368,7 +4379,7 @@ function drawPauseOverlay() {
   const bannerW = Math.min(width - 32, Math.max(s * 18, width * 0.46));
   const bannerH = Math.max(70, s * 5.2);
   const bannerX = (width - bannerW) / 2;
-  const bannerY = 16 + s * 4.85;
+  const bannerY = 0;
   voteBannerVisible = true;
   voteBannerBottom = bannerY + bannerH;
 
@@ -4481,12 +4492,7 @@ function drawDayLog() {
   const snap = log.snapshot;
   const counts = snap.counts || {};
   const s = constrain(width * 0.031, 10, 16);
-  const pad = s * 1.2;
-  const landscape = width > height;
-  const cardW = landscape
-    ? Math.min(s * 38, Math.max(s * 14, width - s * 15 - 46))
-    : Math.min(width - 24, s * 38);
-  const cardX = landscape ? 16 : (width - cardW) / 2;
+  const pad = Math.max(12, s * 1.2);
 
   const chips = [];
   if (counts.born) chips.push(`${counts.born} BORN`);
@@ -4510,38 +4516,29 @@ function drawDayLog() {
   const dividerH = s * 0.9;
   const contentH = entries.length * lineH;
 
-  // The vote banner sits above the day log. Landscape shifts the log down
-  // below it so the START / NEXT DAY action stays visible while reading.
-  let cardH;
-  let cardY;
-  if (landscape) {
-    const top = voteBannerVisible ? voteBannerBottom + 8 : 12;
-    cardY = top;
-    cardH = Math.max(s * 8, height - top - 12);
-  } else {
-    const top = voteBannerVisible
-      ? Math.max(150, voteBannerBottom + 8)
-      : 150;
-    const availableH = Math.max(0, height - top - 16);
-    const desiredH =
-      pad * 2 + headerH + summaryH + dividerH + contentH + footerH;
-    cardH = Math.min(availableH, Math.max(s * 12, desiredH));
-    cardY = top + Math.max(0, (availableH - cardH) / 2);
-  }
+  // The log now fills the viewport. Its content starts below both the top vote
+  // banner and the floating STORAGE / DAY LOG buttons.
+  const bannerReserve = Math.max(70, s * 5.2) + 8;
+  const chipBottom = 16 + s * 4.85 + s * 1.9 + s * 0.5;
+  const contentTop = Math.max(bannerReserve, chipBottom) + pad;
+  const cardX = 0;
+  const cardY = 0;
+  const cardW = width;
+  const cardH = height;
 
   push();
   noStroke();
-  fill(4, 10, 16, 198);
-  rect(cardX, cardY, cardW, cardH, 14);
-  stroke(126, 255, 190, 135);
-  strokeWeight(1);
+  fill(4, 10, 16, 228);
+  rect(cardX, cardY, cardW, cardH);
   noFill();
-  rect(cardX, cardY, cardW, cardH, 14);
+  stroke(126, 255, 190, 80);
+  strokeWeight(1);
+  rect(cardX + 0.5, cardY + 0.5, cardW - 1, cardH - 1);
   noStroke();
 
-  const left = cardX + pad;
+  const left = pad;
   const innerW = cardW - pad * 2;
-  let y = cardY + pad;
+  let y = contentTop;
 
   textAlign(LEFT, TOP);
   fill(240, 252, 255, 240);
@@ -4654,6 +4651,7 @@ function drawDayLog() {
 
   dayLogHit = { x: cardX, y: cardY, w: cardW, h: cardH };
   pop();
+  drawTopActionButtons(s);
 }
 
 function resetAllocation() {
@@ -5036,6 +5034,7 @@ function loadViewPreferences() {
     damageNumbersOn = localStorage.getItem(DAMAGE_NUMBERS_KEY) !== 'off';
     healingNumbersOn = localStorage.getItem(HEALING_NUMBERS_KEY) !== 'off';
     compoundNumbersOn = localStorage.getItem(COMPOUND_NUMBERS_KEY) !== 'off';
+    dayLogAutoShow = localStorage.getItem(DAILY_LOG_KEY) !== 'off';
     const saved = parseInt(localStorage.getItem(FIELD_ID_KEY), 10);
     if (Number.isFinite(saved) && saved >= 0 && saved <= 9) {
       manualFieldId = saved;
@@ -5085,6 +5084,54 @@ function toggleCompoundNumbers() {
     state.healingNumbers = [];
   }
   saveHpNumberPreferences();
+}
+
+function saveDailyLogPreference() {
+  try {
+    localStorage.setItem(DAILY_LOG_KEY, dayLogAutoShow ? 'on' : 'off');
+  } catch (e) {
+    // Preferences are optional.
+  }
+}
+
+function toggleDayLogAutoShow() {
+  dayLogAutoShow = !dayLogAutoShow;
+  const log = activeFieldLog();
+  if (!dayLogAutoShow) {
+    log.dismissed = true;
+    dayLogDrag = null;
+  } else if (
+    paused &&
+    log.snapshot &&
+    !fieldIntroActive(activeFieldId) &&
+    !allocationActive &&
+    !storageOpen &&
+    !placementActive
+  ) {
+    log.dismissed = false;
+  }
+  saveDailyLogPreference();
+}
+
+function toggleDayLogPanel() {
+  const log = activeFieldLog();
+  if (!log.snapshot) return;
+  if (dayLogVisible()) {
+    log.dismissed = true;
+    dayLogDrag = null;
+    return;
+  }
+  if (
+    paused &&
+    !fieldIntroActive(activeFieldId) &&
+    !allocationActive &&
+    !storageOpen &&
+    !placementActive &&
+    !colonyLost
+  ) {
+    log.dismissed = false;
+    dayLogDrag = null;
+  }
 }
 
 function saveViewPreferences() {
@@ -9388,7 +9435,7 @@ function drawMainMenu() {
   drawMenuButton(
     menuSettingsHit,
     'SETTINGS',
-    'PLAYER NAME · NUMBERS · AR · AUTO SKIP · FULLSCREEN · DEV',
+    'PLAYER NAME · NUMBERS · LOG · AR · AUTO SKIP · FULLSCREEN · DEV',
     true,
     [180, 200, 255]
   );
@@ -9500,12 +9547,30 @@ function drawSettingsScreen() {
   const gap = s * 0.42;
   const listTop = cardY + s * 3.2;
   const listBottom = cardY + cardH - s * 0.8;
+  const rowCount = 9;
   const rowH = Math.max(
-    18,
-    Math.min(s * 2.8, (listBottom - listTop - gap * 7) / 8)
+    24,
+    Math.min(
+      s * 2.8,
+      (listBottom - listTop - gap * (rowCount - 1)) / rowCount
+    )
   );
+  settingsViewTop = listTop;
+  settingsViewBottom = listBottom;
+  settingsViewLeft = cardX + 16;
+  settingsViewRight = cardX + cardW - 16;
+  const totalRowsH = rowCount * rowH + (rowCount - 1) * gap;
+  settingsScrollMax = Math.max(0, totalRowsH - (listBottom - listTop));
+  settingsScroll = constrain(settingsScroll, 0, settingsScrollMax);
+
   const settingsRows = [];
-  let y = listTop;
+  let y = listTop - settingsScroll;
+
+  const ctx = drawingContext;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(settingsViewLeft - 2, listTop, rowW + 4, listBottom - listTop);
+  ctx.clip();
 
   const row = (label, value, tone, enabled, description) => {
     const hit = { x: cardX + 16, y, w: rowW, h: rowH };
@@ -9535,7 +9600,9 @@ function drawSettingsScreen() {
     textSize(s * 0.72);
     text(value, hit.x + hit.w - 12, hit.y + hit.h / 2 + 1);
     y += hit.h + gap;
-    settingsRows.push(hit);
+    if (hit.y + hit.h > listTop && hit.y < listBottom) {
+      settingsRows.push(hit);
+    }
     return hit;
   };
 
@@ -9567,6 +9634,13 @@ function drawSettingsScreen() {
     true,
     'ON merges hits within 0.75s into one total. OFF shows each hit separately.'
   );
+  settingsLogHit = row(
+    'DAILY LOG',
+    dayLogAutoShow ? 'ON' : 'OFF',
+    [255, 215, 140],
+    true,
+    'Show the daily log automatically when a day ends. DAY LOG reopens it.'
+  );
   settingsArHit = row(
     'AR CAMERA',
     cameraOff ? 'ENABLE' : 'DISABLE',
@@ -9595,6 +9669,21 @@ function drawSettingsScreen() {
     true,
     'Open the PIN-protected tuning tools for speed, food and resets.'
   );
+
+  ctx.restore();
+
+  if (settingsScrollMax > 0) {
+    const trackH = listBottom - listTop;
+    const thumbH = Math.max(24, trackH * (trackH / totalRowsH));
+    const thumbY =
+      listTop +
+      (trackH - thumbH) * (settingsScroll / Math.max(1, settingsScrollMax));
+    noStroke();
+    fill(255, 255, 255, 24);
+    rect(cardX + cardW - 11, listTop, 3, trackH, 1.5);
+    fill(126, 255, 190, 150);
+    rect(cardX + cardW - 11, thumbY, 3, thumbH, 1.5);
+  }
 
   drawSettingsDescriptions(settingsRows, cardX, cardW, s);
 }
@@ -9841,6 +9930,55 @@ function drawOttoPrompt() {
 }
 
 // ----------------------------------------------------------------------- hud
+
+function drawTopActionButtons(s) {
+  const chipH = s * 1.9;
+  const chipY = 16 + s * 4.85;
+  storageHit = null;
+  dayLogToggleHit = null;
+
+  if (!spectateMode && !panel.open && !placementActive && !storageOpen) {
+    let x = 18;
+    const count = storedOttos.length;
+    const storageLabel = count ? `STORAGE · ${count}` : 'STORAGE';
+    textSize(s * 0.58);
+    const sw = textWidth(storageLabel) + 22;
+    storageHit = { x, y: chipY, w: sw, h: chipH };
+
+    noFill();
+    stroke(count ? color(126, 255, 190, 170) : color(140, 230, 255, 85));
+    strokeWeight(1);
+    rect(x, chipY, sw, chipH, chipH / 2);
+    noStroke();
+    fill(count ? color(126, 255, 190, 230) : color(150, 235, 255, 200));
+    textAlign(CENTER, CENTER);
+    text(storageLabel, x + sw / 2, chipY + chipH / 2 + 1);
+
+    x += sw + 8;
+    const log = activeFieldLog();
+    if (
+      !allocationActive &&
+      !colonyLost &&
+      paused &&
+      log.snapshot
+    ) {
+      const logLabel = dayLogVisible() ? 'HIDE LOG' : 'DAY LOG';
+      textSize(s * 0.58);
+      const lw = textWidth(logLabel) + 22;
+      dayLogToggleHit = { x, y: chipY, w: lw, h: chipH };
+
+      noFill();
+      stroke(255, 205, 120, 145);
+      strokeWeight(1);
+      rect(x, chipY, lw, chipH, chipH / 2);
+      noStroke();
+      fill(255, 215, 140, 220);
+      textAlign(CENTER, CENTER);
+      text(logLabel, x + lw / 2, chipY + chipH / 2 + 1);
+    }
+  }
+}
+
 
 function drawDayCount() {
   if (!dayCountVisible()) return;
@@ -10139,30 +10277,8 @@ function drawHud() {
     text(resetLabel, resetX + resetW / 2, y + chipH / 2 + 1);
   }
 
-  // Storage button. This opens the reserve; placement rules are handled inside.
-  storageHit = null;
-  if (
-    !spectateMode &&
-    !panel.open &&
-    !placementActive &&
-    !storageOpen
-  ) {
-    const dy = chipY;
-    const count = storedOttos.length;
-    const storageLabel = count ? `STORAGE · ${count}` : 'STORAGE';
-    textSize(s * 0.58);
-    const sw = textWidth(storageLabel) + 22;
-    storageHit = { x: 18, y: dy, w: sw, h: chipH };
-
-    noFill();
-    stroke(count ? color(126, 255, 190, 170) : color(140, 230, 255, 85));
-    strokeWeight(1);
-    rect(18, dy, sw, chipH, chipH / 2);
-    noStroke();
-    fill(count ? color(126, 255, 190, 230) : color(150, 235, 255, 200));
-    textAlign(CENTER, CENTER);
-    text(storageLabel, 18 + sw / 2, dy + chipH / 2 + 1);
-  }
+  // Top action buttons stay above the full-screen daily log as well.
+  drawTopActionButtons(s);
 
   // Hint while searching for the marker, unless a placement prompt is already
   // telling the player what to do.
@@ -10644,51 +10760,103 @@ function castLocalYes() {
   syncActiveFieldView();
 }
 
-function handleMainMenuPress() {
-  if (settingsOpen) {
-    if (hitRect(settingsBackHit, mouseX, mouseY)) {
-      settingsOpen = false;
-      return;
+function settingsRowAt(x, y) {
+  const rows = [
+    settingsNameHit,
+    settingsDamageHit,
+    settingsHealingHit,
+    settingsCompoundHit,
+    settingsLogHit,
+    settingsArHit,
+    settingsAutoHit,
+    settingsFullHit,
+    settingsDevHit,
+  ];
+  for (const row of rows) {
+    if (!row) continue;
+    if (
+      hitRect(row, x, y) &&
+      y >= settingsViewTop &&
+      y <= settingsViewBottom &&
+      x >= settingsViewLeft &&
+      x <= settingsViewRight
+    ) {
+      return row;
     }
-    if (hitRect(settingsNameHit, mouseX, mouseY)) {
+  }
+  return null;
+}
+
+function activateSettingsRow(hit) {
+  if (!hit) return;
+  switch (hit.label) {
+    case 'PLAYER NAME':
       openNameEditor(
         'username',
         playerName,
         playerName ? 'CHANGE PLAYER NAME' : 'CHOOSE A PLAYER NAME',
         !playerName
       );
-      return;
-    }
-    if (hitRect(settingsDamageHit, mouseX, mouseY)) {
+      break;
+    case 'DAMAGE NUMBERS':
       toggleDamageNumbers();
-      return;
-    }
-    if (hitRect(settingsHealingHit, mouseX, mouseY)) {
+      break;
+    case 'HEALING NUMBERS':
       toggleHealingNumbers();
-      return;
-    }
-    if (hitRect(settingsCompoundHit, mouseX, mouseY)) {
+      break;
+    case 'COMPOUND NUMBERS':
       toggleCompoundNumbers();
-      return;
-    }
-    if (hitRect(settingsArHit, mouseX, mouseY)) {
+      break;
+    case 'DAILY LOG':
+      toggleDayLogAutoShow();
+      break;
+    case 'AR CAMERA':
       toggleCameraMode();
-      return;
-    }
-    if (hitRect(settingsAutoHit, mouseX, mouseY)) {
+      break;
+    case 'AUTO SKIP':
       autoSkipDay = !autoSkipDay;
       syncMe();
       if (autoSkipDay && paused && !spectateMode) castLocalYes();
-      return;
-    }
-    if (hitRect(settingsFullHit, mouseX, mouseY)) {
+      break;
+    case 'FULLSCREEN':
       togglePageFullscreen();
-      return;
-    }
-    if (hitRect(settingsDevHit, mouseX, mouseY)) {
+      break;
+    case 'DEV TOOLS':
       if (devMode) setDevMode(false);
       else openDevPin();
+      break;
+  }
+}
+
+function handleMainMenuPress() {
+  if (settingsOpen) {
+    if (hitRect(settingsBackHit, mouseX, mouseY)) {
+      settingsOpen = false;
+      settingsDrag = null;
       return;
+    }
+    const row = settingsRowAt(mouseX, mouseY);
+    if (row) {
+      settingsDrag = {
+        startY: mouseY,
+        startScroll: settingsScroll,
+        hit: row,
+        moved: false,
+      };
+      return;
+    }
+    if (
+      mouseX >= settingsViewLeft &&
+      mouseX <= settingsViewRight &&
+      mouseY >= settingsViewTop &&
+      mouseY <= settingsViewBottom
+    ) {
+      settingsDrag = {
+        startY: mouseY,
+        startScroll: settingsScroll,
+        hit: null,
+        moved: false,
+      };
     }
     return;
   }
@@ -10724,6 +10892,8 @@ function handleMainMenuPress() {
   }
   if (hitRect(menuSettingsHit, mouseX, mouseY)) {
     settingsOpen = true;
+    settingsScroll = 0;
+    settingsDrag = null;
     return;
   }
   if (hitRect(menuRetryHit, mouseX, mouseY)) {
@@ -10732,6 +10902,20 @@ function handleMainMenuPress() {
 }
 
 function handleMainMenuDrag() {
+  if (settingsOpen) {
+    if (!settingsDrag) return;
+    if (Math.abs(mouseY - settingsDrag.startY) > 4) {
+      settingsDrag.moved = true;
+    }
+    if (settingsDrag.moved) {
+      settingsScroll = constrain(
+        settingsDrag.startScroll - (mouseY - settingsDrag.startY),
+        0,
+        settingsScrollMax
+      );
+    }
+    return;
+  }
   if (!infoOpen || !infoDrag) return;
   infoScroll = constrain(
     infoDrag.startScroll - (mouseY - infoDrag.startY),
@@ -10742,9 +10926,22 @@ function handleMainMenuDrag() {
 
 function handleMainMenuRelease() {
   infoDrag = null;
+  if (settingsDrag) {
+    const drag = settingsDrag;
+    settingsDrag = null;
+    if (!drag.moved) activateSettingsRow(drag.hit);
+  }
 }
 
 function handleMainMenuWheel(event) {
+  if (settingsOpen) {
+    settingsScroll = constrain(
+      settingsScroll + event.deltaY,
+      0,
+      settingsScrollMax
+    );
+    return;
+  }
   if (!infoOpen) return;
   infoScroll = constrain(infoScroll + event.deltaY, 0, infoScrollMax);
 }
@@ -10885,6 +11082,16 @@ function mousePressed() {
 
   if (storageOpen) {
     handleStoragePress();
+    return false;
+  }
+
+  // These buttons sit above the full-screen day log, so check them first.
+  if (hitRect(dayLogToggleHit, mouseX, mouseY)) {
+    toggleDayLogPanel();
+    return false;
+  }
+  if (hitRect(storageHit, mouseX, mouseY)) {
+    openStorage();
     return false;
   }
 
@@ -11352,6 +11559,9 @@ function resetUiHits() {
   settingsDamageHit = null;
   settingsHealingHit = null;
   settingsCompoundHit = null;
+  settingsLogHit = null;
+  settingsDrag = null;
+  dayLogToggleHit = null;
   scoreboardHit = null;
   scoreboardHeaderHit = null;
   scoreboardPanelHit = null;
