@@ -85,7 +85,7 @@ Every Otto born after the founder gets a new generated name. Names avoid duplica
 
 ## Daily log
 
-When a day ends, the day transition plays and then the **DAY N LOG** fills most of the screen inside a small margin during the pause, starting below the vote banner. It covers this phone's colony and the fights it took part in:
+When a day ends, the day transition plays and then the **DAY N LOG** appears as a centred card with generous side margins during the pause, starting below the vote banner. It covers this phone's colony and the fights it took part in:
 
 - Short counts for births, starvation, kills, losses, burns and mutations.
 - The full event list, scrollable by dragging inside the log or using the mouse wheel.

@@ -4379,7 +4379,7 @@ function drawPauseOverlay() {
   const bannerW = Math.min(width - 32, Math.max(s * 18, width * 0.46));
   const bannerH = Math.max(70, s * 5.2);
   const bannerX = (width - bannerW) / 2;
-  const bannerY = 16;
+  const bannerY = 28;
   voteBannerVisible = true;
   voteBannerBottom = bannerY + bannerH;
 
@@ -4517,17 +4517,23 @@ function drawDayLog() {
   const dividerH = s * 0.9;
   const contentH = entries.length * lineH;
 
-  // The log is inset from the screen edges. Its top starts below the vote
-  // banner, while its text starts below both the banner and the floating
-  // STORAGE / DAY LOG buttons.
-  const margin = Math.max(6, s * 0.5);
-  const bannerReserve = 16 + Math.max(70, s * 5.2) + margin;
-  const chipBottom = 16 + s * 4.85 + s * 1.9 + s * 0.5;
-  const contentTop = Math.max(bannerReserve, chipBottom) + pad;
-  const cardX = margin;
-  const cardY = bannerReserve;
-  const cardW = width - margin * 2;
-  const cardH = height - cardY - margin;
+  // The log floats in the centre of the screen with generous side margins.
+  // Its top edge starts below the vote banner.
+  const marginX = Math.max(24, width * 0.08);
+  const marginY = Math.max(18, height * 0.05);
+  const bannerBottom = 28 + Math.max(70, s * 5.2);
+  const availableTop = bannerBottom + 12;
+  const cardW = Math.min(width - marginX * 2, 820);
+  const maxCardH = Math.max(
+    80,
+    Math.min(560, height - availableTop - marginY)
+  );
+  const cardX = (width - cardW) / 2;
+  const cardY =
+    availableTop +
+    Math.max(0, height - availableTop - marginY - maxCardH) / 2;
+  const cardH = maxCardH;
+  const contentTop = cardY + pad;
 
   push();
   noStroke();
