@@ -147,6 +147,8 @@ let activeFieldId = 0;
 let noCamView = { panX: 0, panY: 0, zoom: 1, angle: Math.PI / 4 };
 let noCamTouchGesture = null;
 let noCamRightMouseDown = false;
+let noCamGestureLastX = null;
+let noCamGestureLastY = null;
 let lastCameraFieldScale = 0;
 let cameraToggleHit = null;
 let cameraStartHit = null;
@@ -3901,8 +3903,11 @@ function drawDayLog() {
   const counts = snap.counts || {};
   const s = constrain(width * 0.031, 10, 16);
   const pad = s * 1.2;
-  const cardW = Math.min(width - 24, s * 38);
-  const cardX = (width - cardW) / 2;
+  const landscape = width > height;
+  const cardW = landscape
+    ? Math.min(s * 38, Math.max(s * 14, width - s * 15 - 46))
+    : Math.min(width - 24, s * 38);
+  const cardX = landscape ? 16 : (width - cardW) / 2;
 
   const chips = [];
   if (counts.born) chips.push(`${counts.born} BORN`);
@@ -3926,13 +3931,21 @@ function drawDayLog() {
   const dividerH = s * 0.9;
   const contentH = entries.length * lineH;
 
-  // Leave the top-right pause/vote card uncovered.
-  const top = 150;
-  const availableH = Math.max(s * 20, height - top - 16);
-  const desiredH =
-    pad * 2 + headerH + summaryH + dividerH + contentH + footerH;
-  const cardH = Math.min(availableH, Math.max(s * 24, desiredH));
-  const cardY = top + Math.max(0, (availableH - cardH) / 2);
+  // Portrait leaves the top-right pause/vote card uncovered. Landscape uses a
+  // tall left-side panel so the log never runs past the bottom edge.
+  let cardH;
+  let cardY;
+  if (landscape) {
+    cardY = 12;
+    cardH = Math.max(s * 16, height - 24);
+  } else {
+    const top = 150;
+    const availableH = Math.max(s * 20, height - top - 16);
+    const desiredH =
+      pad * 2 + headerH + summaryH + dividerH + contentH + footerH;
+    cardH = Math.min(availableH, Math.max(s * 24, desiredH));
+    cardY = top + Math.max(0, (availableH - cardH) / 2);
+  }
 
   push();
   noStroke();
@@ -4539,8 +4552,12 @@ function noCamGesturesAllowed() {
 
 function updateNoCamGesture() {
   const list = Array.isArray(touches) ? touches : [];
-  const dx = mouseX - pmouseX;
-  const dy = mouseY - pmouseY;
+  const lastX =
+    noCamGestureLastX == null ? mouseX : noCamGestureLastX;
+  const lastY =
+    noCamGestureLastY == null ? mouseY : noCamGestureLastY;
+  const dx = mouseX - lastX;
+  const dy = mouseY - lastY;
 
   if (list.length >= 2) {
     const a = list[0];
@@ -4550,6 +4567,8 @@ function updateNoCamGesture() {
     const dist = Math.hypot(a.x - b.x, a.y - b.y);
     if (!noCamTouchGesture || noCamTouchGesture.mode !== 'two') {
       noCamTouchGesture = { mode: 'two', cx, cy, dist };
+      noCamGestureLastX = mouseX;
+      noCamGestureLastY = mouseY;
       return;
     }
     noCamView.panX += cx - noCamTouchGesture.cx;
@@ -4564,12 +4583,16 @@ function updateNoCamGesture() {
     noCamTouchGesture.cx = cx;
     noCamTouchGesture.cy = cy;
     noCamTouchGesture.dist = dist;
+    noCamGestureLastX = mouseX;
+    noCamGestureLastY = mouseY;
     return;
   }
 
   if (list.length === 1) {
     noCamTouchGesture = { mode: 'one' };
     noCamView.angle += dx * 0.01;
+    noCamGestureLastX = mouseX;
+    noCamGestureLastY = mouseY;
     return;
   }
 
@@ -4580,6 +4603,8 @@ function updateNoCamGesture() {
     noCamView.panX += dx;
     noCamView.panY += dy;
   }
+  noCamGestureLastX = mouseX;
+  noCamGestureLastY = mouseY;
 }
 
 
@@ -4943,15 +4968,56 @@ function drawAllocationScreen() {
 
   const editW = Math.max(40, s * 3.4);
   const editGap = s * 0.6;
-  const camLabel = cameraOff ? 'CAM ON' : 'CAM OFF';
-  const fieldLabel = 'FIELD ' + activeFieldId;
+
+  const cameraLive =
+    !cameraOff &&
+    cam &&
+    cam.ready &&
+    cam.videoElement &&
+    cam.videoElement.readyState >= 2;
+
+  const controls = [];
+  if (!cameraOff && !cameraLive) {
+    controls.push({
+      label: 'START CAMERA',
+      action: 'start',
+      tone: [126, 255, 190],
+    });
+    controls.push({
+      label: 'BOARD VIEW',
+      action: 'toggle',
+      tone: [255, 200, 110],
+    });
+  } else if (cameraOff) {
+    controls.push({
+      label: 'CAM ON',
+      action: 'toggle',
+      tone: [126, 255, 190],
+    });
+    controls.push({
+      label: 'FIELD ' + activeFieldId,
+      action: 'field',
+      tone: [140, 230, 255],
+    });
+  } else {
+    controls.push({
+      label: 'CAM OFF',
+      action: 'toggle',
+      tone: [255, 200, 110],
+    });
+  }
+
   textSize(s * 0.56);
-  const camW = textWidth(camLabel) + 18;
-  const fieldW = cameraOff ? textWidth(fieldLabel) + 18 : 0;
+  for (const control of controls) {
+    control.w = textWidth(control.label) + 18;
+  }
   const pillGap = s * 0.5;
-  const camX = panelX + panelW - pad - camW;
-  const fieldX = camX - (cameraOff ? fieldW + pillGap : 0);
-  const rightLimit = cameraOff ? fieldX : camX;
+  const totalControlsW =
+    controls.reduce((sum, control) => sum + control.w, 0) +
+    pillGap * Math.max(0, controls.length - 1);
+  const controlX = panelX + panelW - pad - totalControlsW;
+  const rightLimit = controlX;
+
   const nameMax = Math.max(
     s * 4,
     rightLimit - pillGap - nameX - editW - editGap
@@ -4974,36 +5040,28 @@ function drawAllocationScreen() {
   textSize(Math.max(9, s * 0.56));
   text('EDIT', editX + editW / 2, editY + editH / 2 + 1);
 
-  const cameraControlReady =
-    cameraOff ||
-    (cam &&
-      cam.ready &&
-      cam.videoElement &&
-      cam.videoElement.readyState >= 2);
-  if (cameraControlReady) {
+  let controlCursor = controlX;
+  for (const control of controls) {
+    const bx = controlCursor;
+    const tone = control.tone;
     noFill();
-    stroke(cameraOff ? color(126, 255, 190, 140) : color(255, 200, 110, 150));
+    stroke(tone[0], tone[1], tone[2], 145);
     strokeWeight(1);
-    rect(camX, editY, camW, editH, editH / 2);
+    rect(bx, editY, control.w, editH, editH / 2);
     noStroke();
-    fill(cameraOff ? color(126, 255, 190, 220) : color(255, 220, 150, 220));
+    fill(tone[0], tone[1], tone[2], 220);
     textAlign(CENTER, CENTER);
     textSize(s * 0.56);
-    text(camLabel, camX + camW / 2, editY + editH / 2 + 1);
-    cameraToggleHit = { x: camX, y: editY, w: camW, h: editH };
-  }
+    text(control.label, bx + control.w / 2, editY + editH / 2 + 1);
 
-  if (cameraOff) {
-    noFill();
-    stroke(140, 230, 255, 140);
-    strokeWeight(1);
-    rect(fieldX, editY, fieldW, editH, editH / 2);
-    noStroke();
-    fill(190, 235, 250, 220);
-    textAlign(CENTER, CENTER);
-    textSize(s * 0.56);
-    text(fieldLabel, fieldX + fieldW / 2, editY + editH / 2 + 1);
-    fieldIdHit = { x: fieldX, y: editY, w: fieldW, h: editH };
+    if (control.action === 'start') {
+      cameraStartHit = { x: bx, y: editY, w: control.w, h: editH };
+    } else if (control.action === 'toggle') {
+      cameraToggleHit = { x: bx, y: editY, w: control.w, h: editH };
+    } else {
+      fieldIdHit = { x: bx, y: editY, w: control.w, h: editH };
+    }
+    controlCursor += control.w + pillGap;
   }
   textAlign(LEFT, TOP);
 
@@ -7702,9 +7760,11 @@ function handleDevPinPress() {
 }
 
 function drawCameraEscapeButton() {
+  if (allocationActive && !storageOpen) return;
   cameraToggleHit = null;
   cameraStartHit = null;
   fieldIdHit = null;
+  if (storageOpen) return;
   if (cameraOff) return;
 
   const s = constrain(width * 0.031, 10, 16);
@@ -8123,6 +8183,12 @@ function mousePressed() {
     return false;
   }
 
+  if (cameraOff) {
+    noCamGestureLastX = mouseX;
+    noCamGestureLastY = mouseY;
+    noCamTouchGesture = null;
+  }
+
   if (hitRect(fullscreenHit, mouseX, mouseY)) {
     togglePageFullscreen();
     return false;
@@ -8450,6 +8516,8 @@ function mouseDragged() {
 function mouseReleased() {
   noCamTouchGesture = null;
   noCamRightMouseDown = false;
+  noCamGestureLastX = null;
+  noCamGestureLastY = null;
   if (dayLogDrag) {
     dayLogDrag = null;
     return false;
