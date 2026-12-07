@@ -66,7 +66,7 @@ Decisions, in order, when the Otto looks around:
 
 Food lives in the shared room, so every phone sees the same pieces. Any phone tops the supply back up to six, which keeps the demo alive if the host's phone sleeps. One Otto per phone, and every other phone's Otto is a potential rival.
 
-Damage and healing appear as floating numbers just above each affected Otto's health bar. Hits and heals on the same Otto that land within **0.75 seconds** combine into one running total, so a direct hit and a burn tick stack together instead of flashing separately. Damage is red, healing is green with a **+** sign, and both drift upward and fade after the stack ends. Numbers also appear on other players' Ottos; remote damage is inferred from the health that phone broadcasts.
+Damage and healing appear as floating numbers just above each affected Otto's health bar. Hits and heals on the same Otto that land within **0.75 seconds** combine into one running total, so a direct hit and a burn tick stack together instead of flashing separately. Damage is red, healing is green with a **+** sign, and both drift upward and fade after the stack ends. Numbers also appear on other players' Ottos; remote damage is inferred from the health that phone broadcasts. Each number type can be switched off separately in **SETTINGS**.
 
 ## Mutations
 
@@ -100,7 +100,8 @@ The game opens on the main menu: **PLAY**, **SPECTATE**, **INFO** and **SETTINGS
 - **SPECTATE** opens the field wheel and watches the chosen field. You can switch fields and pan/zoom/rotate the board, but cannot vote, place, store, examine, use dev tools, or read the day log. Your Ottos keep running.
 - The hamburger button in the top-left opens the main menu during play or spectate. The field keeps simulating behind the menu.
 - **INFO** explains stats, mutations, and controls.
-- **SETTINGS** contains player name, AR camera, auto-skip, fullscreen and dev tools.
+- **SETTINGS** contains player name, damage-number and healing-number toggles, AR camera, auto-skip, fullscreen and dev tools.
+- **SETTINGS → DAMAGE NUMBERS** and **SETTINGS → HEALING NUMBERS** turn each floating-number type on or off separately. The choice is remembered on that device.
 - Lobby starts and day-end resumes use a centered top banner with **START GAME** or **NEXT DAY**, the ready tally and a countdown. The old top-right pause card is replaced by this banner.
 - The Otto creation screen only shows the **FIELD** picker; AR is controlled from Settings.
 

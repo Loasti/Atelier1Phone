@@ -207,6 +207,8 @@ let marker;
 let ottos = [];
 let nextOttoId = 1;
 let hpNumberStates = new Map();
+let damageNumbersOn = true;
+let healingNumbersOn = true;
 let ottoAssets = []; // { gif, layer, fills } for each sprite asset
 let fireFrames = []; // downscaled frames of OttoFire.gif
 let fireFrameDelays = [];
@@ -266,6 +268,8 @@ let menuSettingsHit = null;
 let menuRetryHit = null;
 let settingsBackHit = null;
 let settingsNameHit = null;
+let settingsDamageHit = null;
+let settingsHealingHit = null;
 let settingsArHit = null;
 let settingsAutoHit = null;
 let settingsFullHit = null;
@@ -413,6 +417,8 @@ const STORAGE_KEY = 'otto-stored-v2';
 const LEGACY_STORAGE_KEY = 'otto-stored-v1';
 const FOUNDER_STORAGE_KEY = 'otto-founder-v1';
 const USERNAME_KEY = 'otto-username-v1';
+const DAMAGE_NUMBERS_KEY = 'otto-damage-numbers-v1';
+const HEALING_NUMBERS_KEY = 'otto-healing-numbers-v1';
 const CAMERA_MODE_KEY = 'otto-camera-mode-v1';
 const FIELD_ID_KEY = 'otto-field-id-v1';
 const CAMERA_SCALE_KEY = 'otto-camera-scale-v1';
@@ -4130,6 +4136,8 @@ function hpNumberState(key) {
 
 function applyHpNumber(state, amount, kind) {
   if (!(amount > 0.001)) return;
+  if (kind === 'damage' && !damageNumbersOn) return;
+  if (kind === 'healing' && !healingNumbersOn) return;
   const now = millis();
   if (kind === 'damage') {
     if (
@@ -4206,9 +4214,9 @@ function drawHpNumbers() {
     const damageAge = now - state.damageAt;
     const healingAge = now - state.healingAt;
     const damageActive =
-      state.damage > 0 && damageAge < HP_NUMBER_LIFE_MS;
+      damageNumbersOn && state.damage > 0 && damageAge < HP_NUMBER_LIFE_MS;
     const healingActive =
-      state.healing > 0 && healingAge < HP_NUMBER_LIFE_MS;
+      healingNumbersOn && state.healing > 0 && healingAge < HP_NUMBER_LIFE_MS;
 
     if (!damageActive && !healingActive) {
       if (now - state.lastSeen > 1600) hpNumberStates.delete(key);
@@ -5023,6 +5031,8 @@ function loadViewPreferences() {
     // Only an explicit AR opt-in restores the camera; everything else starts
     // in the board view.
     cameraOff = localStorage.getItem(CAMERA_MODE_KEY) !== 'on';
+    damageNumbersOn = localStorage.getItem(DAMAGE_NUMBERS_KEY) !== 'off';
+    healingNumbersOn = localStorage.getItem(HEALING_NUMBERS_KEY) !== 'off';
     const saved = parseInt(localStorage.getItem(FIELD_ID_KEY), 10);
     if (Number.isFinite(saved) && saved >= 0 && saved <= 9) {
       manualFieldId = saved;
@@ -5033,6 +5043,31 @@ function loadViewPreferences() {
     // Preferences are optional.
   }
   activeFieldId = manualFieldId;
+}
+
+function saveHpNumberPreferences() {
+  try {
+    localStorage.setItem(DAMAGE_NUMBERS_KEY, damageNumbersOn ? 'on' : 'off');
+    localStorage.setItem(HEALING_NUMBERS_KEY, healingNumbersOn ? 'on' : 'off');
+  } catch (e) {
+    // Preferences are optional.
+  }
+}
+
+function toggleDamageNumbers() {
+  damageNumbersOn = !damageNumbersOn;
+  if (!damageNumbersOn) {
+    for (const state of hpNumberStates.values()) state.damage = 0;
+  }
+  saveHpNumberPreferences();
+}
+
+function toggleHealingNumbers() {
+  healingNumbersOn = !healingNumbersOn;
+  if (!healingNumbersOn) {
+    for (const state of hpNumberStates.values()) state.healing = 0;
+  }
+  saveHpNumberPreferences();
 }
 
 function saveViewPreferences() {
@@ -9199,7 +9234,7 @@ function drawMainMenu() {
   drawMenuButton(
     menuSettingsHit,
     'SETTINGS',
-    'PLAYER NAME · AR · AUTO SKIP · FULLSCREEN · DEV',
+    'PLAYER NAME · NUMBERS · AR · AUTO SKIP · FULLSCREEN · DEV',
     true,
     [180, 200, 255]
   );
@@ -9208,7 +9243,7 @@ function drawMainMenu() {
 function drawSettingsScreen() {
   const s = constrain(width * 0.031, 10, 16);
   const cardW = Math.min(width - 28, 380);
-  const cardH = Math.min(height - 24, Math.max(320, s * 23));
+  const cardH = Math.min(height - 24, Math.max(340, s * 27));
   const cardX = (width - cardW) / 2;
   const cardY = (height - cardH) / 2;
 
@@ -9257,12 +9292,14 @@ function drawSettingsScreen() {
   );
 
   const rowW = cardW - 32;
-  const rowH = Math.min(
-    s * 3.0,
-    Math.max(s * 2.2, (cardH - s * 4.2) / 5)
+  const gap = s * 0.42;
+  const listTop = cardY + s * 3.2;
+  const listBottom = cardY + cardH - s * 0.8;
+  const rowH = Math.max(
+    18,
+    Math.min(s * 2.8, (listBottom - listTop - gap * 6) / 7)
   );
-  const gap = s * 0.5;
-  let y = cardY + s * 3.2;
+  let y = listTop;
 
   const row = (label, value, tone, enabled) => {
     const hit = { x: cardX + 16, y, w: rowW, h: rowH };
@@ -9297,6 +9334,18 @@ function drawSettingsScreen() {
     'PLAYER NAME',
     playerName || 'SET NAME',
     [255, 230, 150],
+    true
+  );
+  settingsDamageHit = row(
+    'DAMAGE NUMBERS',
+    damageNumbersOn ? 'ON' : 'OFF',
+    [255, 120, 110],
+    true
+  );
+  settingsHealingHit = row(
+    'HEALING NUMBERS',
+    healingNumbersOn ? 'ON' : 'OFF',
+    [126, 255, 190],
     true
   );
   settingsArHit = row(
@@ -10357,6 +10406,14 @@ function handleMainMenuPress() {
       );
       return;
     }
+    if (hitRect(settingsDamageHit, mouseX, mouseY)) {
+      toggleDamageNumbers();
+      return;
+    }
+    if (hitRect(settingsHealingHit, mouseX, mouseY)) {
+      toggleHealingNumbers();
+      return;
+    }
     if (hitRect(settingsArHit, mouseX, mouseY)) {
       toggleCameraMode();
       return;
@@ -11037,6 +11094,8 @@ function resetUiHits() {
   nameEditorHits = [];
   nameEditorCardHit = null;
   settingsNameHit = null;
+  settingsDamageHit = null;
+  settingsHealingHit = null;
   scoreboardHit = null;
   scoreboardHeaderHit = null;
   scoreboardPanelHit = null;
