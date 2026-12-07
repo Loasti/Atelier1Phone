@@ -1,6 +1,6 @@
 {
-  "name": "Otto Box",
-  "short_name": "Otto Box",
+  "name": "Otto",
+  "short_name": "Otto",
   "description": "An augmented-reality Otto colony simulation for phones.",
   "start_url": "./",
   "scope": "./",

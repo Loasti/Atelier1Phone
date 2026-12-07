@@ -1,4 +1,4 @@
-// Otto Box
+// Otto
 // An AR window into a floor/tabletop world. Point the rear camera at a centred
 // ArUco marker: the marker fixes the play area's centre, scale and orientation.
 // Food and other players' Ottos live inside that square, and this Otto wanders,
@@ -114,6 +114,8 @@ const OTTO_NAME_MAX = 18;
 const FIGHT_COOLDOWN = 1.1;
 const MAX_HP = 100;
 const DEATH_LINGER = 0.8; // dead Ottos stay visible briefly so peers see hp reach 0
+const HP_NUMBER_STACK_MS = 750; // nearby hits combine into one number
+const HP_NUMBER_LIFE_MS = 1000; // number stays after the last hit
 
 // Colony colours. Players choose a swatch; the sorted map is only a fallback
 // for older clients that did not broadcast a colour.
@@ -178,6 +180,24 @@ let fieldPickerWheelHit = null;
 let fieldPickerCloseHit = null;
 let fieldPickerConfirmHit = null;
 let fieldPickerCardHit = null;
+let nameEditorOpen = false;
+let nameEditorMode = null;
+let nameEditorValue = '';
+let nameEditorTitle = '';
+let nameEditorRequired = false;
+let nameEditorHits = [];
+let nameEditorCardHit = null;
+let playerName = '';
+let scoreboardCollapsed = true;
+let scoreboardManual = false;
+let scoreboardHit = null;
+let scoreboardHeaderHit = null;
+let scoreboardPanelHit = null;
+let scoreboardPressBlocked = false;
+let scorePopups = [];
+let scoreSeenEvents = new Set();
+let scorePopupsPrimed = false;
+let localScoreEvents = {};
 let noCamZoomInHit = null;
 let noCamZoomOutHit = null;
 let noCamRotateLeftHit = null;
@@ -186,6 +206,7 @@ let noCamRotateRightHit = null;
 let marker;
 let ottos = [];
 let nextOttoId = 1;
+let hpNumberStates = new Map();
 let ottoAssets = []; // { gif, layer, fills } for each sprite asset
 let fireFrames = []; // downscaled frames of OttoFire.gif
 let fireFrameDelays = [];
@@ -244,6 +265,7 @@ let menuInfoHit = null;
 let menuSettingsHit = null;
 let menuRetryHit = null;
 let settingsBackHit = null;
+let settingsNameHit = null;
 let settingsArHit = null;
 let settingsAutoHit = null;
 let settingsFullHit = null;
@@ -390,6 +412,7 @@ let storageNextHit = null;
 const STORAGE_KEY = 'otto-stored-v2';
 const LEGACY_STORAGE_KEY = 'otto-stored-v1';
 const FOUNDER_STORAGE_KEY = 'otto-founder-v1';
+const USERNAME_KEY = 'otto-username-v1';
 const CAMERA_MODE_KEY = 'otto-camera-mode-v1';
 const FIELD_ID_KEY = 'otto-field-id-v1';
 const CAMERA_SCALE_KEY = 'otto-camera-scale-v1';
@@ -456,6 +479,8 @@ async function setup() {
   }
   textFont('monospace');
 
+  loadPlayerName();
+
   // Shared room for the class session. `me.ottos` is this phone's colony;
   // the other phones see it in `guests`. Food lives in `shared.food`.
   shareSetup({
@@ -469,9 +494,10 @@ async function setup() {
       foodPerColony: FOOD_PER_COLONY,
       lobbyResetId: 0,
       dayIntro: null,
+      scoreEvents: {},
     },
     me: {
-      name: 'Otto',
+      name: playerName || 'Player',
       ottos: [],
       colorIndex: -1,
       autoSkip: false,
@@ -531,7 +557,6 @@ async function setup() {
   lastMillis = millis() / 1000;
 
   cam = null;
-  showDesktopQr({ label: 'Scan to open on your phone' });
   document.addEventListener('fullscreenchange', fullscreenChanged);
   document.addEventListener('webkitfullscreenchange', fullscreenChanged);
 
@@ -543,6 +568,12 @@ async function setup() {
     } catch (e) {
       // The reconnect screen will pick this up.
     }
+  }
+
+  // First run asks for a player name using the in-game keyboard, so the phone's
+  // native keyboard never interrupts fullscreen.
+  if (!playerName) {
+    openNameEditor('username', '', 'CHOOSE A PLAYER NAME', true);
   }
 }
 
@@ -561,6 +592,9 @@ function shareReady() {
   if (typeof shared.timeScale !== 'number') shared.timeScale = 1;
   if (typeof shared.started !== 'boolean') shared.started = false;
   if (shared.dayIntro === undefined) shared.dayIntro = null;
+  if (!shared.scoreEvents || typeof shared.scoreEvents !== 'object') {
+    shared.scoreEvents = {};
+  }
 
   // Migrate the old single-room day state into field 0, then give every field
   // its own independent lobby, clock, pause and intro.
@@ -1642,15 +1676,7 @@ function renameExaminedOtto() {
   if (!o || examineKind !== 'local') return;
   const current =
     cleanOttoName(o.name) || randomOttoName(o.id) || 'Otto';
-  const entered = window.prompt('Name this Otto', current);
-  if (entered == null) return;
-  const name = cleanOttoName(entered);
-  if (!name) return;
-  o.name = name;
-  if (examineSnapshot) examineSnapshot.name = name;
-  if (examineClone) examineClone.name = name;
-  if (ottoIsFounder(o)) saveFounderProfile(o);
-  syncMe();
+  openNameEditor('examine', current, 'RENAME OTTO');
 }
 
 function spawnDevEnemy() {
@@ -2126,7 +2152,7 @@ function draw() {
     drawMainMenu();
     drawFieldPicker();
     drawDevPinOverlay();
-    syncDesktopQrVisibility();
+    drawNameEditor();
     return;
   }
 
@@ -2190,6 +2216,7 @@ function draw() {
   drawRemoteOttos();
   drawLocalOttos();
   drawBurnIndicators();
+  drawHpNumbers();
   drawExamineClone();
   drawStatsCard();
   drawHud();
@@ -2227,7 +2254,7 @@ function draw() {
   drawMainMenu();
   drawFieldPicker();
   drawDevPinOverlay();
-  syncDesktopQrVisibility();
+  drawNameEditor();
 }
 
 // ---------------------------------------------------------------- detection
@@ -2685,6 +2712,10 @@ function processColonyDayEndForField(fieldId, endedDay) {
   const before = ottos.filter((o) => (o.fieldId | 0) === fieldKey).length;
   for (const parent of parents) reproduce(parent);
   const after = ottos.filter((o) => (o.fieldId | 0) === fieldKey).length;
+
+  // One survival bonus per player per field-day, credited by that player's own
+  // phone. A colony that starved out during the day earns nothing.
+  if (after > 0) awardSurvivalScore(fieldKey, endedDay);
 
   if (after > before) {
     fieldBirthRevealUntil[fieldKey] = Date.now() + BIRTH_REVEAL_MS;
@@ -3185,12 +3216,14 @@ function keepBesideFoe(o) {
 }
 
 function markOttoDead(o) {
+  const wasDead = o.dead;
   o.hp = 0;
   o.dead = true;
   o.death = 0;
   o.mode = 'dead';
   o.moving = false;
   o.target = null;
+  if (!wasDead) awardKillScore(o);
 }
 
 // Real remote Ottos are authoritative for their own HP. Each phone applies
@@ -3202,12 +3235,18 @@ function applyBurn(o, sourceId, attackDamage) {
   const def = MUTATION_BY_KEY.fire && MUTATION_BY_KEY.fire.burnOnHit;
   if (!def || !o || o.dead) return false;
   if (!o.burns) o.burns = {};
+  const source = remote.get(sourceId);
   const fresh = !o.burns[sourceId];
   const burn = o.burns[sourceId] || { ticks: 0, timer: 0, damage: 0 };
   burn.ticks = def.ticks;
   burn.timer = def.interval;
   burn.interval = def.interval;
   burn.damage = attackDamage * def.fraction;
+  burn.client =
+    (source && source.client) ||
+    String(sourceId || '').split('#')[0] ||
+    null;
+  burn.name = (source && source.name) || '';
   o.burns[sourceId] = burn;
   o.pop = 1;
   return fresh;
@@ -3219,7 +3258,12 @@ function updateBurns(o, dt) {
     const burn = o.burns[sourceId];
     burn.timer -= dt;
     while (burn.timer <= 0 && burn.ticks > 0 && !o.dead) {
+      const before = o.hp;
       o.hp = Math.max(0, o.hp - burn.damage);
+      noteHpNumberLocal(o, before - o.hp, 'damage');
+      if (burn.client) {
+        o.lastHitBy = { client: burn.client, name: burn.name || '' };
+      }
       burn.ticks -= 1;
       burn.timer += burn.interval || 1;
       o.pop = 1;
@@ -3268,7 +3312,9 @@ function updateRegen(o, dt) {
       o.regenTimer = 0;
       break;
     }
+    const before = o.hp;
     o.hp = Math.min(maxHp, o.hp + maxHp * fraction);
+    noteHpNumberLocal(o, o.hp - before, 'healing');
     o.regenProcAt = Date.now();
   }
 }
@@ -3323,8 +3369,14 @@ function receiveIncomingAttack(o) {
   if (!attacker) return;
 
   o.hurtUntil = Date.now() + FIGHT_COOLDOWN * 1000;
+  o.lastHitBy = {
+    client: attacker.client || String(attacker.id || '').split('#')[0] || null,
+    name: attacker.name || '',
+  };
   const hitDamage = Math.max(1, attacker.attack);
+  const hpBeforeHit = o.hp;
   o.hp = Math.max(0, o.hp - hitDamage);
+  noteHpNumberLocal(o, hpBeforeHit - o.hp, 'damage');
   o.pop = 1;
   if (o.hp <= 0) {
     markOttoDead(o);
@@ -3368,8 +3420,13 @@ function fightIfTouching(o) {
   // Dev enemies have no phone to apply damage to them, nor an incoming-damage
   // simulation, so resolve both sides here.
   if (foe.dev) {
+    o.lastHitBy = null;
+    const oHpBefore = o.hp;
+    const foeHpBefore = foe.hp;
     o.hp = Math.max(0, o.hp - Math.max(1, foe.attack));
     foe.hp = Math.max(0, foe.hp - Math.max(1, o.stats.attack));
+    noteHpNumberLocal(o, oHpBefore - o.hp, 'damage');
+    noteHpNumberRemote(foe, foeHpBefore - foe.hp, 'damage');
     if (foe.hp <= 0 && !foe.loggedDeath) {
       foe.loggedDeath = true;
       foe.deadTime = 0;
@@ -3413,7 +3470,9 @@ function fightIfTouching(o) {
 
 function healOtto(o, fraction = HEAL_FRACTION) {
   const maxHp = o.maxHp || MAX_HP;
+  const before = o.hp;
   o.hp = Math.min(maxHp, o.hp + maxHp * fraction);
+  noteHpNumberLocal(o, o.hp - before, 'healing');
 }
 
 function eatNearby(o, store) {
@@ -3751,7 +3810,9 @@ function updateRemote(dt) {
         seen.add(id);
 
         let r = remote.get(id);
+        let isNewRemote = false;
         if (!r) {
+          isNewRemote = true;
           r = {
             id,
             client: base,
@@ -3785,6 +3846,9 @@ function updateRemote(dt) {
           remote.set(id, r);
         }
 
+        const previousHp = isNewRemote
+          ? null
+          : numberOr(r.hp, MAX_HP);
         r.tx = data.x;
         r.ty = data.y;
         r.name = cleanOttoName(data.name);
@@ -3797,6 +3861,14 @@ function updateRemote(dt) {
         r.sight = numberOr(data.sight, 8);
         r.hp = numberOr(data.hp, MAX_HP);
         r.maxHp = numberOr(data.maxHp, MAX_HP);
+        if (previousHp != null) {
+          const hpDelta = r.hp - previousHp;
+          if (hpDelta < -0.001) {
+            noteHpNumberRemote(r, -hpDelta, 'damage');
+          } else if (hpDelta > 0.001) {
+            noteHpNumberRemote(r, hpDelta, 'healing');
+          }
+        }
         r.assetIndex =
           typeof data.assetIndex === 'number' && data.assetIndex >= 0
             ? data.assetIndex
@@ -3892,6 +3964,293 @@ function awardKill(foe) {
 
 function numberOr(v, fallback) {
   return typeof v === 'number' && isFinite(v) ? v : fallback;
+}
+
+// ------------------------------------------------------------- scoreboard
+// Scores are an append-only event log in shared state. Every event has a
+// unique key, so two phones never overwrite each other's points. The victim's
+// phone is the only writer for a kill, which keeps credit authoritative.
+
+function scoreEventStore() {
+  if (
+    typeof shared !== 'undefined' &&
+    shared &&
+    shared.scoreEvents &&
+    typeof shared.scoreEvents === 'object'
+  ) {
+    return shared.scoreEvents;
+  }
+  return localScoreEvents;
+}
+
+function publishScoreEvent(key, event) {
+  if (!key || !event) return;
+  const store = scoreEventStore();
+  store[key] = event;
+  if (store !== localScoreEvents) localScoreEvents[key] = event;
+
+  const keys = Object.keys(store);
+  if (keys.length > 1200) {
+    keys
+      .sort((a, b) => numberOr(store[a].t, 0) - numberOr(store[b].t, 0))
+      .slice(0, keys.length - 1000)
+      .forEach((oldKey) => delete store[oldKey]);
+  }
+}
+
+function clientNameFor(clientId) {
+  if (!clientId) return 'PLAYER';
+  if (window.shareClientId && clientId === window.shareClientId) {
+    return playerName || 'PLAYER';
+  }
+  if (Array.isArray(guests)) {
+    for (const g of guests) {
+      if (!g || g.id !== clientId) continue;
+      const name = cleanOttoName(g.name);
+      if (name) return name;
+    }
+  }
+  return '';
+}
+
+function scoreRowsForField(fieldId) {
+  const fieldKey = fieldId | 0;
+  const store = scoreEventStore();
+  const totals = new Map();
+
+  for (const key of Object.keys(store)) {
+    const event = store[key];
+    if (!event || (event.f | 0) !== fieldKey) continue;
+    const client = event.c;
+    if (!client) continue;
+    const row = totals.get(client) || {
+      client,
+      name: '',
+      fallback: '',
+      score: 0,
+    };
+    row.score += numberOr(event.p, 0);
+    if (event.n) row.fallback = cleanOttoName(event.n);
+    totals.set(client, row);
+  }
+
+  const ensurePlayer = (client, list) => {
+    if (!client) return;
+    if (!hasLivingOttoInField(list, fieldKey) && !totals.has(client)) return;
+    if (!totals.has(client)) {
+      totals.set(client, { client, name: '', fallback: '', score: 0 });
+    }
+  };
+
+  ensurePlayer(window.shareClientId, ottos);
+  if (Array.isArray(guests)) {
+    for (const g of guests) {
+      if (!g || !g.id) continue;
+      const list = Array.isArray(g.ottos) ? g.ottos : g.otto ? [g.otto] : [];
+      ensurePlayer(g.id, list);
+    }
+  }
+
+  const rows = [];
+  for (const row of totals.values()) {
+    const liveName = clientNameFor(row.client);
+    rows.push({
+      client: row.client,
+      name: liveName || row.fallback || 'PLAYER',
+      score: Math.max(0, Math.round(row.score)),
+    });
+  }
+  rows.sort((a, b) => b.score - a.score || a.name.localeCompare(b.name));
+  rows.forEach((row, i) => (row.rank = i + 1));
+  return rows;
+}
+
+function awardKillScore(o) {
+  if (!o || !shareConnected || !window.shareClientId) return;
+  const hit = o.lastHitBy;
+  if (!hit || !hit.client) return;
+  if (hit.client === window.shareClientId) return;
+  const key = `k|${lastLobbyResetId}|${window.shareClientId}|${o.id}|${hit.client}`;
+  publishScoreEvent(key, {
+    f: o.fieldId | 0,
+    c: hit.client,
+    p: 100,
+    k: 'kill',
+    n: clientNameFor(hit.client) || hit.name || 'PLAYER',
+    t: Date.now(),
+  });
+}
+
+function awardSurvivalScore(fieldId, endedDay) {
+  if (!shareConnected || !window.shareClientId) return;
+  if (!hasLivingOttoInField(ottos, fieldId)) return;
+  const key = `d|${lastLobbyResetId}|${fieldId | 0}|${endedDay | 0}|${
+    window.shareClientId
+  }`;
+  publishScoreEvent(key, {
+    f: fieldId | 0,
+    c: window.shareClientId,
+    p: 20,
+    k: 'day',
+    n: playerName || 'PLAYER',
+    t: Date.now(),
+  });
+}
+
+function clearScoreboard() {
+  localScoreEvents = {};
+  scoreSeenEvents = new Set();
+  scorePopups = [];
+  scorePopupsPrimed = false;
+  if (typeof shared !== 'undefined' && shared) shared.scoreEvents = {};
+}
+
+// ------------------------------------------------------- damage/heal numbers
+
+function hpNumberState(key) {
+  let state = hpNumberStates.get(key);
+  if (!state) {
+    state = {
+      fieldId: 0,
+      x: 0,
+      y: 0,
+      size: 1,
+      lastSeen: 0,
+      damage: 0,
+      damageAt: 0,
+      damageLastAt: 0,
+      healing: 0,
+      healingAt: 0,
+      healingLastAt: 0,
+    };
+    hpNumberStates.set(key, state);
+  }
+  return state;
+}
+
+function applyHpNumber(state, amount, kind) {
+  if (!(amount > 0.001)) return;
+  const now = millis();
+  if (kind === 'damage') {
+    if (
+      state.damage <= 0 ||
+      now - state.damageLastAt > HP_NUMBER_STACK_MS
+    ) {
+      state.damage = 0;
+    }
+    state.damage += amount;
+    state.damageAt = now;
+    state.damageLastAt = now;
+  } else {
+    if (
+      state.healing <= 0 ||
+      now - state.healingLastAt > HP_NUMBER_STACK_MS
+    ) {
+      state.healing = 0;
+    }
+    state.healing += amount;
+    state.healingAt = now;
+    state.healingLastAt = now;
+  }
+  state.lastSeen = now;
+}
+
+function noteHpNumberLocal(o, amount, kind) {
+  if (!o || !(amount > 0.001)) return;
+  const state = hpNumberState('local:' + o.id);
+  state.fieldId = o.fieldId | 0;
+  state.x = o.pos ? o.pos.x : 0;
+  state.y = o.pos ? o.pos.y : 0;
+  state.size = o.stats ? o.stats.size : 1;
+  applyHpNumber(state, amount, kind);
+}
+
+function noteHpNumberRemote(r, amount, kind) {
+  if (!r || !(amount > 0.001)) return;
+  const state = hpNumberState('remote:' + r.id);
+  state.fieldId = r.fieldId | 0;
+  state.x = numberOr(r.x, 0);
+  state.y = numberOr(r.y, 0);
+  state.size = numberOr(r.size, 1);
+  applyHpNumber(state, amount, kind);
+}
+
+function drawHpNumberText(value, x, y, tone, age, px, alphaScale, kind) {
+  const t = constrain(age / HP_NUMBER_LIFE_MS, 0, 1);
+  const alpha = 255 * (1 - t) * alphaScale;
+  if (alpha <= 1) return;
+  const rise = t * px * 0.85;
+  const popScale = age < 130 ? lerp(1.28, 1, age / 130) : 1;
+  const label =
+    kind === 'damage'
+      ? String(Math.max(1, Math.round(value)))
+      : `+${Math.max(1, Math.round(value))}`;
+
+  push();
+  translate(x, y - rise);
+  scale(popScale);
+  textAlign(CENTER, BOTTOM);
+  textStyle(BOLD);
+  textSize(px);
+  stroke(4, 10, 16, alpha);
+  strokeWeight(Math.max(2, px * 0.16));
+  fill(tone[0], tone[1], tone[2], alpha);
+  text(label, 0, 0);
+  pop();
+}
+
+function drawHpNumbers() {
+  if (!field.ok || fieldLock < 0.01) return;
+  const now = millis();
+  for (const [key, state] of hpNumberStates) {
+    const damageAge = now - state.damageAt;
+    const healingAge = now - state.healingAt;
+    const damageActive =
+      state.damage > 0 && damageAge < HP_NUMBER_LIFE_MS;
+    const healingActive =
+      state.healing > 0 && healingAge < HP_NUMBER_LIFE_MS;
+
+    if (!damageActive && !healingActive) {
+      if (now - state.lastSeen > 1600) hpNumberStates.delete(key);
+      continue;
+    }
+    if ((state.fieldId | 0) !== (activeFieldId | 0)) continue;
+
+    const p = fieldToScreen(state.x, state.y);
+    const scale = fieldScreenScale(state.x, state.y).avg;
+    const h = OTTO_UNITS_TALL * state.size * scale;
+    const barH = Math.max(2, h * 0.03);
+    const baseY = p.y - h - barH * 2.5 - 4;
+    const px = constrain(h * 0.26, 12, 26);
+    const alphaScale = fieldLock;
+
+    let y = baseY;
+    if (damageActive) {
+      drawHpNumberText(
+        state.damage,
+        p.x,
+        y,
+        [255, 92, 92],
+        damageAge,
+        px,
+        alphaScale,
+        'damage'
+      );
+      y -= px * 1.04;
+    }
+    if (healingActive) {
+      drawHpNumberText(
+        state.healing,
+        p.x,
+        y,
+        [126, 255, 190],
+        healingAge,
+        px,
+        alphaScale,
+        'healing'
+      );
+    }
+  }
 }
 
 // ------------------------------------------------------------------ drawing
@@ -4073,13 +4432,6 @@ function drawPauseOverlay() {
   }
 
   pop();
-}
-
-function syncDesktopQrVisibility() {
-  const qr = document.getElementById('p5phoneDesktopQr');
-  if (!qr) return;
-  const hide = voteBannerVisible || allocationActive || storageOpen;
-  qr.style.display = hide ? 'none' : '';
 }
 
 // --------------------------------------------------------------- day log ui
@@ -4635,18 +4987,33 @@ function randomizeOttoDraft() {
 }
 
 function editDraftOttoName() {
-  const current = draftOttoName || randomOttoName() || 'Otto';
-  const entered = window.prompt(
-    draftIsFounder ? 'Name the founder Otto' : 'Name this Otto',
-    current
+  const current = cleanOttoName(draftOttoName) || randomOttoName() || 'Otto';
+  openNameEditor(
+    'draft',
+    current,
+    draftIsFounder ? 'NAME THE FOUNDER' : 'NAME YOUR OTTO'
   );
-  if (entered == null) return;
-  const name = cleanOttoName(entered);
-  if (!name) return;
-  draftOttoName = name;
 }
 
 // -------------------------------------------------------- camera / field view
+
+function loadPlayerName() {
+  try {
+    playerName = cleanOttoName(localStorage.getItem(USERNAME_KEY) || '');
+  } catch (e) {
+    playerName = '';
+  }
+}
+
+function savePlayerName(name) {
+  playerName = cleanOttoName(name);
+  try {
+    localStorage.setItem(USERNAME_KEY, playerName);
+  } catch (e) {
+    // The name is still used for this session.
+  }
+  if (window.me) me.name = playerName;
+}
 
 function loadViewPreferences() {
   cameraOff = true;
@@ -6782,7 +7149,7 @@ function drawWaiting(now) {
   fill(235, 250, 255, 230);
   textAlign(CENTER, CENTER);
   textSize(constrain(width * 0.075, 22, 44));
-  text('OTTO BOX', width / 2, titleY);
+  text('OTTO', width / 2, titleY);
 
   fill(130, 200, 225, 200);
   textSize(constrain(width * 0.034, 11, 16));
@@ -8021,6 +8388,9 @@ function applyLobbyReset() {
   examineClone = null;
   examineRef = null;
   examineSnapshot = null;
+  closeNameEditor();
+  clearScoreboard();
+  hpNumberStates.clear();
 
   syncMe();
 }
@@ -8062,6 +8432,270 @@ function drawHamburgerButton() {
   rect(x + pad, y + size * 0.28, size - pad * 2, lineH);
   rect(x + pad, y + size * 0.28 + gap, size - pad * 2, lineH);
   rect(x + pad, y + size * 0.28 + gap * 2, size - pad * 2, lineH);
+}
+
+// ---------------------------------------------------------- scoreboard ui
+
+function scoreRankTone(rank) {
+  if (rank === 1) return [255, 206, 84];
+  if (rank === 2) return [210, 224, 238];
+  if (rank === 3) return [228, 160, 104];
+  return [130, 185, 210];
+}
+
+function scoreboardShouldDraw() {
+  return (
+    !mainMenuOpen &&
+    !nameEditorOpen &&
+    !settingsOpen &&
+    !infoOpen &&
+    !allocationActive &&
+    !storageOpen &&
+    !placementActive &&
+    !placementQueued &&
+    !ottoPromptOpen &&
+    !colonyLost &&
+    !dayLogVisible() &&
+    (playActive || spectateMode)
+  );
+}
+
+function toggleScoreboard() {
+  scoreboardManual = true;
+  scoreboardCollapsed = !scoreboardCollapsed;
+}
+
+function updateScorePopups() {
+  const store = scoreEventStore();
+  const keys = Object.keys(store);
+
+  if (!scorePopupsPrimed) {
+    for (const key of keys) scoreSeenEvents.add(key);
+    scorePopupsPrimed = true;
+    return;
+  }
+
+  const now = Date.now();
+  for (const key of keys) {
+    if (scoreSeenEvents.has(key)) continue;
+    scoreSeenEvents.add(key);
+    const event = store[key];
+    if (!event || (event.f | 0) !== (activeFieldId | 0)) continue;
+    if (now - numberOr(event.t, 0) > 8000) continue;
+    const name =
+      clientNameFor(event.c) || cleanOttoName(event.n) || 'PLAYER';
+    scorePopups.push({
+      name,
+      points: numberOr(event.p, 0),
+      mine: !!window.shareClientId && event.c === window.shareClientId,
+      at: millis(),
+    });
+  }
+
+  scorePopups = scorePopups.filter((p) => millis() - p.at < 1600);
+  if (scorePopups.length > 6) scorePopups.splice(0, scorePopups.length - 6);
+}
+
+function drawScoreboard() {
+  scoreboardHit = null;
+  scoreboardHeaderHit = null;
+  scoreboardPanelHit = null;
+  if (!scoreboardShouldDraw()) return;
+
+  updateScorePopups();
+
+  if (!scoreboardManual) scoreboardCollapsed = width < 760;
+
+  const s = constrain(width * 0.031, 10, 16);
+  const rows = scoreRowsForField(activeFieldId);
+  const myRow = rows.find(
+    (row) => window.shareClientId && row.client === window.shareClientId
+  );
+  const topRow = rows[0];
+  const expanded = !scoreboardCollapsed;
+
+  push();
+  noStroke();
+
+  if (!expanded) {
+    const score = spectateMode ? (topRow ? topRow.score : 0) : (myRow ? myRow.score : 0);
+    const rank = spectateMode ? (topRow ? topRow.rank : 0) : (myRow ? myRow.rank : 0);
+    const label = `F${activeFieldId} · ${rank ? '#' + rank + ' · ' : ''}${score}`;
+    textSize(Math.max(10, s * 0.62));
+    const pillW = Math.min(width - 32, textWidth(label) + s * 3.1);
+    const pillH = s * 2.05;
+    const pillX = width - pillW - 16;
+    const pillY = 16;
+    scoreboardHit = { x: pillX, y: pillY, w: pillW, h: pillH };
+
+    fill(6, 14, 22, 225);
+    rect(pillX, pillY, pillW, pillH, pillH / 2);
+    fill(126, 255, 190, 18);
+    rect(pillX, pillY, pillW, pillH, pillH / 2);
+    noFill();
+    stroke(126, 255, 190, 120);
+    strokeWeight(1);
+    rect(pillX, pillY, pillW, pillH, pillH / 2);
+    noStroke();
+
+    fill(126, 255, 190, 235);
+    circle(pillX + pillH * 0.5, pillY + pillH / 2, s * 0.5);
+
+    textAlign(LEFT, CENTER);
+    fill(240, 252, 255, 230);
+    textSize(Math.max(10, s * 0.6));
+    text(label, pillX + pillH * 0.78, pillY + pillH / 2 + 1);
+
+    fill(140, 230, 255, 170);
+    textAlign(RIGHT, CENTER);
+    textSize(Math.max(10, s * 0.72));
+    text('▾', pillX + pillW - s * 0.45, pillY + pillH / 2 + 1);
+    pop();
+    return;
+  }
+
+  const cardW = constrain(width * 0.29, 172, 244);
+  const headerH = s * 1.95;
+  const rowH = s * 1.72;
+  const rowGap = s * 0.12;
+  const maxRows = Math.max(
+    1,
+    Math.floor((height - 16 - headerH - 40) / (rowH + rowGap))
+  );
+  const shown = rows.slice(0, maxRows);
+  const hiddenCount = Math.max(0, rows.length - shown.length);
+  const extraH = hiddenCount ? rowH * 0.82 : 0;
+  const emptyH = rows.length ? 0 : rowH * 1.1;
+  const cardH =
+    headerH + s * 0.35 + shown.length * (rowH + rowGap) + extraH + emptyH + s * 0.6;
+  const cardX = width - cardW - 16;
+  const cardY = 16;
+  scoreboardPanelHit = { x: cardX, y: cardY, w: cardW, h: cardH };
+  scoreboardHeaderHit = { x: cardX, y: cardY, w: cardW, h: headerH };
+  scoreboardHit = scoreboardHeaderHit;
+
+  fill(6, 14, 22, 225);
+  rect(cardX, cardY, cardW, cardH, 12);
+  noFill();
+  stroke(140, 230, 255, 95);
+  strokeWeight(1);
+  rect(cardX, cardY, cardW, cardH, 12);
+  noStroke();
+
+  textAlign(LEFT, CENTER);
+  fill(240, 252, 255, 235);
+  textSize(Math.max(10, s * 0.68));
+  text('SCORE', cardX + 12, cardY + headerH / 2 + 1);
+  textAlign(RIGHT, CENTER);
+  fill(140, 230, 255, 185);
+  textSize(Math.max(9, s * 0.56));
+  text(
+    `FIELD ${activeFieldId}  ▸`,
+    cardX + cardW - 12,
+    cardY + headerH / 2 + 1
+  );
+
+  if (!rows.length) {
+    textAlign(CENTER, CENTER);
+    fill(130, 170, 195, 150);
+    textSize(Math.max(9, s * 0.55));
+    text('NO SCORES YET', cardX + cardW / 2, cardY + headerH + emptyH * 0.65);
+  }
+
+  let rowY = cardY + headerH + s * 0.35;
+  for (const row of shown) {
+    const mine =
+      !!window.shareClientId && row.client === window.shareClientId;
+    const tone = scoreRankTone(row.rank);
+
+    if (mine) {
+      fill(126, 255, 190, 16);
+      rect(cardX + 3, rowY, cardW - 6, rowH, 6);
+      fill(126, 255, 190, 210);
+      rect(cardX + 3, rowY + rowH * 0.18, 2, rowH * 0.64, 1);
+    }
+
+    const badgeD = s * 1.18;
+    const badgeX = cardX + 11 + badgeD / 2;
+    const badgeY = rowY + rowH / 2;
+    fill(tone[0], tone[1], tone[2], row.rank <= 3 ? 230 : 45);
+    circle(badgeX, badgeY, badgeD);
+    if (row.rank > 3) {
+      noFill();
+      stroke(tone[0], tone[1], tone[2], 130);
+      strokeWeight(1);
+      circle(badgeX, badgeY, badgeD);
+      noStroke();
+    }
+    fill(
+      row.rank <= 3 ? color(20, 30, 24, 240) : color(tone[0], tone[1], tone[2], 220)
+    );
+    textAlign(CENTER, CENTER);
+    textSize(Math.max(9, s * 0.52));
+    text(String(row.rank), badgeX, badgeY + 1);
+
+    const nameX = badgeX + badgeD / 2 + 7;
+    const scoreW = Math.max(s * 2.4, textWidth(String(row.score)) + 4);
+    textAlign(LEFT, CENTER);
+    fill(
+      mine
+        ? color(200, 255, 230, 245)
+        : color(218, 240, 252, row.rank <= 3 ? 235 : 205)
+    );
+    textSize(Math.max(10, s * 0.6));
+    text(
+      fitLogText(row.name, cardW - (nameX - cardX) - scoreW - 14),
+      nameX,
+      rowY + rowH / 2 + 1
+    );
+
+    textAlign(RIGHT, CENTER);
+    fill(
+      mine ? color(126, 255, 190, 245) : color(240, 250, 255, 225)
+    );
+    textSize(Math.max(10, s * 0.64));
+    text(String(row.score), cardX + cardW - 11, rowY + rowH / 2 + 1);
+
+    rowY += rowH + rowGap;
+  }
+
+  if (hiddenCount) {
+    textAlign(CENTER, CENTER);
+    fill(130, 170, 195, 150);
+    textSize(Math.max(9, s * 0.52));
+    text(
+      `+${hiddenCount} MORE`,
+      cardX + cardW / 2,
+      rowY + extraH * 0.45
+    );
+  }
+
+  // Score popups float up beside the card.
+  let popupY = cardY + headerH + s * 0.8;
+  for (const popup of scorePopups) {
+    const age = millis() - popup.at;
+    const t = constrain(age / 1600, 0, 1);
+    const alpha = 235 * (1 - t);
+    const label = popup.mine
+      ? `+${popup.points}`
+      : `${popup.name} +${popup.points}`;
+    textSize(Math.max(9, s * 0.55));
+    const labelW = textWidth(label) + s * 0.9;
+    const px = cardX - 8;
+    const py = popupY - t * s * 1.2;
+    fill(4, 10, 16, alpha * 0.8);
+    rect(px - labelW, py - s * 0.55, labelW, s * 1.1, s * 0.4);
+    textAlign(RIGHT, CENTER);
+    fill(
+      popup.mine
+        ? color(126, 255, 190, alpha)
+        : color(200, 240, 255, alpha)
+    );
+    text(label, px - s * 0.4, py + 1);
+    popupY += s * 1.35;
+  }
+
+  pop();
 }
 
 function drawMenuButton(hit, label, subtitle, enabled, tone) {
@@ -8109,6 +8743,339 @@ function drawFounderPill(x, y, w, h, label, textPx) {
   pop();
 }
 
+function openNameEditor(mode, value, title, required) {
+  nameEditorOpen = true;
+  nameEditorMode = mode;
+  nameEditorValue = cleanOttoName(value) || '';
+  nameEditorTitle = title;
+  nameEditorRequired = !!required;
+  nameEditorHits = [];
+  nameEditorCardHit = null;
+  dayLogDrag = null;
+  panel.drag = null;
+  fieldSliderDrag = false;
+  noCamTouchGesture = null;
+}
+
+function closeNameEditor() {
+  nameEditorOpen = false;
+  nameEditorMode = null;
+  nameEditorRequired = false;
+  nameEditorHits = [];
+  nameEditorCardHit = null;
+}
+
+function appendNameEditorChar(ch) {
+  if (!ch) return;
+  if (nameEditorValue.length >= OTTO_NAME_MAX) return;
+  if (ch === ' ') {
+    if (!nameEditorValue || nameEditorValue.endsWith(' ')) return;
+    nameEditorValue += ' ';
+    return;
+  }
+  if (ch === '-' || ch === "'") {
+    if (!nameEditorValue || nameEditorValue.endsWith(' ')) return;
+    nameEditorValue += ch;
+    return;
+  }
+  if (/^[0-9]$/.test(ch)) {
+    nameEditorValue += ch;
+    return;
+  }
+  if (!/^[a-zA-Z]$/.test(ch)) return;
+  const upper =
+    !nameEditorValue || /[\s\-']$/.test(nameEditorValue);
+  nameEditorValue += upper ? ch.toUpperCase() : ch.toLowerCase();
+}
+
+function saveNameEditor() {
+  const name = cleanOttoName(nameEditorValue);
+  if (!name) return;
+
+  if (nameEditorMode === 'draft') {
+    draftOttoName = name;
+    pendingName = name;
+  } else if (nameEditorMode === 'examine') {
+    const o = examineRef;
+    if (o && examineKind === 'local') {
+      o.name = name;
+      if (examineSnapshot) examineSnapshot.name = name;
+      if (examineClone) examineClone.name = name;
+      if (ottoIsFounder(o)) saveFounderProfile(o);
+      syncMe();
+    }
+  } else if (nameEditorMode === 'username') {
+    savePlayerName(name);
+  }
+  closeNameEditor();
+}
+
+function handleNameEditorPress() {
+  if (!nameEditorCardHit) return;
+  for (const hit of nameEditorHits) {
+    if (!hitRect(hit, mouseX, mouseY)) continue;
+    if (hit.char) {
+      appendNameEditorChar(hit.char);
+    } else if (hit.action === 'del') {
+      nameEditorValue = nameEditorValue.slice(0, -1);
+    } else if (hit.action === 'clear') {
+      nameEditorValue = '';
+    } else if (hit.action === 'space') {
+      appendNameEditorChar(' ');
+    } else if (hit.action === 'cancel') {
+      if (!nameEditorRequired) closeNameEditor();
+    } else if (hit.action === 'save') {
+      saveNameEditor();
+    }
+    return;
+  }
+  if (!hitRect(nameEditorCardHit, mouseX, mouseY) && !nameEditorRequired) {
+    closeNameEditor();
+  }
+}
+
+function handleNameEditorKey() {
+  if (keyCode === ENTER) {
+    saveNameEditor();
+    return;
+  }
+  if (keyCode === ESCAPE) {
+    if (!nameEditorRequired) closeNameEditor();
+    return;
+  }
+  if (keyCode === BACKSPACE) {
+    nameEditorValue = nameEditorValue.slice(0, -1);
+    return;
+  }
+  if (key && key.length === 1 && /[a-zA-Z0-9 '\-]/.test(key)) {
+    appendNameEditorChar(key);
+  }
+}
+
+function drawNameKey(x, y, w, h, label, action, s) {
+  nameEditorHits.push({
+    x,
+    y,
+    w,
+    h,
+    char: action ? null : label,
+    action: action || null,
+  });
+  noFill();
+  stroke(140, 230, 255, 95);
+  strokeWeight(1);
+  rect(x, y, w, h, 6);
+  noStroke();
+  fill(140, 230, 255, 14);
+  rect(x, y, w, h, 6);
+  fill(220, 245, 255, 230);
+  textAlign(CENTER, CENTER);
+  textSize(Math.max(10, s * 0.72));
+  text(label, x + w / 2, y + h / 2 + 1);
+}
+
+function drawNameAction(x, y, w, h, label, action, s, enabled, tone) {
+  nameEditorHits.push({ x, y, w, h, action });
+  const c =
+    tone === 'green'
+      ? [126, 255, 190]
+      : tone === 'amber'
+      ? [255, 200, 110]
+      : [150, 220, 255];
+  noFill();
+  stroke(
+    enabled ? color(c[0], c[1], c[2], 150) : color(100, 120, 135, 70)
+  );
+  strokeWeight(1);
+  rect(x, y, w, h, h / 2);
+  noStroke();
+  fill(
+    enabled ? color(c[0], c[1], c[2], 18) : color(80, 100, 115, 10)
+  );
+  rect(x, y, w, h, h / 2);
+  fill(enabled ? color(240, 252, 255, 235) : color(140, 160, 175, 140));
+  textAlign(CENTER, CENTER);
+  textSize(Math.max(10, s * 0.62));
+  text(label, x + w / 2, y + h / 2 + 1);
+}
+
+function drawNameEditor() {
+  if (!nameEditorOpen) return;
+
+  const s = constrain(width * 0.031, 10, 16);
+  const cardW = Math.min(width - 20, 620);
+  const pad = Math.max(12, s * 1.0);
+  const titleH = Math.max(24, s * 1.8);
+  const displayH = Math.max(34, s * 2.4);
+  const keyGap = Math.max(3, s * 0.22);
+  const keyH = Math.max(26, s * 1.7);
+  const actionH = Math.max(28, s * 1.8);
+  const gap = Math.max(6, s * 0.5);
+  const cardH =
+    pad * 2 +
+    titleH +
+    displayH +
+    gap +
+    4 * keyH +
+    3 * keyGap +
+    gap +
+    actionH;
+  const cardX = (width - cardW) / 2;
+  const cardY = (height - cardH) / 2;
+  nameEditorCardHit = { x: cardX, y: cardY, w: cardW, h: cardH };
+  nameEditorHits = [];
+
+  noStroke();
+  fill(4, 10, 16, 225);
+  rect(0, 0, width, height);
+  fill(6, 14, 22, 248);
+  rect(cardX, cardY, cardW, cardH, 16);
+  noFill();
+  stroke(126, 255, 190, 130);
+  strokeWeight(1);
+  rect(cardX, cardY, cardW, cardH, 16);
+  noStroke();
+
+  textAlign(CENTER, TOP);
+  fill(240, 252, 255, 235);
+  textSize(Math.max(13, s * 1.0));
+  text(nameEditorTitle, cardX + cardW / 2, cardY + pad);
+
+  const displayX = cardX + pad;
+  const displayY = cardY + pad + titleH;
+  const displayW = cardW - pad * 2;
+  noStroke();
+  fill(4, 10, 16, 220);
+  rect(displayX, displayY, displayW, displayH, 9);
+  noFill();
+  stroke(140, 230, 255, 90);
+  strokeWeight(1);
+  rect(displayX, displayY, displayW, displayH, 9);
+  noStroke();
+
+  const textSizePx = Math.max(14, s * 1.1);
+  const textX = displayX + 10;
+  const textY = displayY + displayH / 2;
+  const countW = 40;
+  const nameAreaW = displayW - 20 - countW;
+  const shownName = nameEditorValue || 'TYPE A NAME';
+  textAlign(LEFT, CENTER);
+  textSize(textSizePx);
+  fill(
+    nameEditorValue
+      ? color(240, 252, 255, 235)
+      : color(130, 160, 180, 145)
+  );
+  text(fitLogText(shownName, nameAreaW), textX, textY + 1);
+
+  const nameW = Math.min(textWidth(nameEditorValue), nameAreaW);
+  if (millis() % 1000 < 520) {
+    stroke(126, 255, 190, 220);
+    strokeWeight(2);
+    line(
+      textX + nameW + 2,
+      displayY + displayH * 0.24,
+      textX + nameW + 2,
+      displayY + displayH * 0.76
+    );
+    noStroke();
+  }
+  textAlign(RIGHT, CENTER);
+  fill(130, 160, 180, 140);
+  textSize(Math.max(9, s * 0.5));
+  text(
+    `${nameEditorValue.length}/${OTTO_NAME_MAX}`,
+    displayX + displayW - 8,
+    textY + 1
+  );
+
+  const rows = ['1234567890', 'QWERTYUIOP', 'ASDFGHJKL', 'ZXCVBNM'];
+  let keyY = displayY + displayH + gap;
+  for (let r = 0; r < rows.length; r++) {
+    const items = rows[r].split('');
+    if (r === rows.length - 1) items.push('-', "'", 'DEL');
+    const n = items.length;
+    const maxKeyW = s * 3.2;
+    const keyW = Math.min(
+      maxKeyW,
+      (displayW - keyGap * (n - 1)) / n
+    );
+    const rowW = keyW * n + keyGap * (n - 1);
+    let keyX = cardX + (cardW - rowW) / 2;
+    for (const item of items) {
+      drawNameKey(
+        keyX,
+        keyY,
+        keyW,
+        keyH,
+        item,
+        item === 'DEL' ? 'del' : null,
+        s
+      );
+      keyX += keyW + keyGap;
+    }
+    keyY += keyH + keyGap;
+  }
+
+  const actionY = keyY - keyGap;
+  const actionGap = keyGap;
+  const spaceW = displayW * 0.36;
+  const clearW = displayW * 0.18;
+  const remaining = displayW - spaceW - clearW - actionGap * 3;
+  const cancelW = remaining / 2;
+  const saveW = remaining / 2;
+  let actionX = cardX + pad;
+
+  drawNameAction(
+    actionX,
+    actionY,
+    spaceW,
+    actionH,
+    'SPACE',
+    'space',
+    s,
+    true,
+    'blue'
+  );
+  actionX += spaceW + actionGap;
+  drawNameAction(
+    actionX,
+    actionY,
+    clearW,
+    actionH,
+    'CLEAR',
+    'clear',
+    s,
+    nameEditorValue.length > 0,
+    'blue'
+  );
+  actionX += clearW + actionGap;
+  drawNameAction(
+    actionX,
+    actionY,
+    cancelW,
+    actionH,
+    'CANCEL',
+    'cancel',
+    s,
+    !nameEditorRequired,
+    'amber'
+  );
+  actionX += cancelW + actionGap;
+  drawNameAction(
+    actionX,
+    actionY,
+    saveW,
+    actionH,
+    'SAVE',
+    'save',
+    s,
+    !!cleanOttoName(nameEditorValue),
+    'green'
+  );
+  textAlign(LEFT, TOP);
+}
+
 function drawMainMenu() {
   if (!mainMenuOpen) return;
   if (settingsOpen) {
@@ -8141,7 +9108,7 @@ function drawMainMenu() {
   textAlign(CENTER, TOP);
   fill(240, 252, 255, 235);
   textSize(s * 1.6);
-  text('OTTO BOX', cardX + cardW / 2, cardY + 14);
+  text('OTTO', cardX + cardW / 2, cardY + 14);
   fill(150, 205, 230, 190);
   textSize(s * 0.6);
   text('SHARED COLONY', cardX + cardW / 2, cardY + 14 + s * 1.9);
@@ -8161,6 +9128,13 @@ function drawMainMenu() {
   );
   textSize(s * 0.55);
   text(status, cardX + cardW / 2, cardY + 14 + s * 3.0);
+  fill(150, 205, 230, 150);
+  textSize(s * 0.5);
+  text(
+    `PLAYER · ${playerName || 'SET NAME IN SETTINGS'}`,
+    cardX + cardW / 2,
+    cardY + 14 + s * 3.65
+  );
 
   const living = livingLocalOtto();
   const btnW = cardW - 32;
@@ -8225,7 +9199,7 @@ function drawMainMenu() {
   drawMenuButton(
     menuSettingsHit,
     'SETTINGS',
-    'AR · AUTO SKIP · FULLSCREEN · DEV',
+    'PLAYER NAME · AR · AUTO SKIP · FULLSCREEN · DEV',
     true,
     [180, 200, 255]
   );
@@ -8285,7 +9259,7 @@ function drawSettingsScreen() {
   const rowW = cardW - 32;
   const rowH = Math.min(
     s * 3.0,
-    Math.max(s * 2.2, (cardH - s * 4.2) / 4)
+    Math.max(s * 2.2, (cardH - s * 4.2) / 5)
   );
   const gap = s * 0.5;
   let y = cardY + s * 3.2;
@@ -8319,6 +9293,12 @@ function drawSettingsScreen() {
     return hit;
   };
 
+  settingsNameHit = row(
+    'PLAYER NAME',
+    playerName || 'SET NAME',
+    [255, 230, 150],
+    true
+  );
   settingsArHit = row(
     'AR CAMERA',
     cameraOff ? 'ENABLE' : 'DISABLE',
@@ -8604,9 +9584,9 @@ function drawHud() {
   const titleX = hamburgerHit ? hamburgerHit.x + hamburgerHit.w + 8 : 18;
   fill(240, 252, 255, 235);
   textSize(s * 1.15);
-  text('OTTO BOX', titleX, 16);
+  text('OTTO', titleX, 16);
   if (logoImg) {
-    const logoW = textWidth('OTTO BOX');
+    const logoW = textWidth('OTTO');
     image(logoImg, titleX + logoW + 8, 15, s * 1.15, s * 1.15);
   }
   // Room state.
@@ -8676,7 +9656,7 @@ function drawHud() {
     barY + barH / 2 + 1
   );
 
-  // HUD controls, kept clear of the desktop QR in the top-right corner.
+  // HUD controls.
   autoHit = null;
   cameraToggleHit = null;
   cameraStartHit = null;
@@ -8900,6 +9880,8 @@ function drawHud() {
   }
 
   pop();
+
+  drawScoreboard();
 }
 
 function setDevMode(on) {
@@ -9366,6 +10348,15 @@ function handleMainMenuPress() {
       settingsOpen = false;
       return;
     }
+    if (hitRect(settingsNameHit, mouseX, mouseY)) {
+      openNameEditor(
+        'username',
+        playerName,
+        playerName ? 'CHANGE PLAYER NAME' : 'CHOOSE A PLAYER NAME',
+        !playerName
+      );
+      return;
+    }
     if (hitRect(settingsArHit, mouseX, mouseY)) {
       toggleCameraMode();
       return;
@@ -9464,6 +10455,12 @@ function handleOttoPromptPress() {
 }
 
 function mousePressed() {
+  if (nameEditorOpen) {
+    if (noCamRightMouseDown) return false;
+    handleNameEditorPress();
+    return false;
+  }
+
   if (devPinOpen) {
     handleDevPinPress();
     return false;
@@ -9512,6 +10509,19 @@ function mousePressed() {
   if (hitRect(hamburgerHit, mouseX, mouseY)) {
     if (noCamRightMouseDown) return false;
     openMainMenu();
+    return false;
+  }
+
+  if (hitRect(scoreboardHit, mouseX, mouseY)) {
+    if (noCamRightMouseDown) return false;
+    scoreboardPressBlocked = true;
+    toggleScoreboard();
+    return false;
+  }
+
+  if (hitRect(scoreboardPanelHit, mouseX, mouseY)) {
+    if (noCamRightMouseDown) return false;
+    scoreboardPressBlocked = true;
     return false;
   }
 
@@ -9781,6 +10791,8 @@ function mousePressed() {
 }
 
 function mouseDragged() {
+  if (scoreboardPressBlocked) return false;
+  if (nameEditorOpen) return false;
   if (devPinOpen) return false;
   if (mainMenuOpen) {
     handleMainMenuDrag();
@@ -9848,6 +10860,8 @@ function mouseDragged() {
 }
 
 function mouseReleased() {
+  scoreboardPressBlocked = false;
+  if (nameEditorOpen) return false;
   if (devPinOpen) return false;
   if (mainMenuOpen) {
     handleMainMenuRelease();
@@ -9895,6 +10909,7 @@ function mouseReleased() {
 }
 
 function mouseWheel(event) {
+  if (nameEditorOpen) return false;
   if (devPinOpen) return false;
   if (mainMenuOpen) {
     handleMainMenuWheel(event);
@@ -9943,6 +10958,11 @@ function mouseWheel(event) {
 }
 
 function keyPressed() {
+  if (nameEditorOpen) {
+    handleNameEditorKey();
+    return false;
+  }
+
   if (devPinOpen) {
     if (key && /^[0-9]$/.test(key)) {
       addDevPinDigit(key);
@@ -10014,6 +11034,13 @@ function resetUiHits() {
   fieldPickerCloseHit = null;
   fieldPickerConfirmHit = null;
   fieldPickerCardHit = null;
+  nameEditorHits = [];
+  nameEditorCardHit = null;
+  settingsNameHit = null;
+  scoreboardHit = null;
+  scoreboardHeaderHit = null;
+  scoreboardPanelHit = null;
+  scoreboardPressBlocked = false;
 }
 
 function windowResized() {

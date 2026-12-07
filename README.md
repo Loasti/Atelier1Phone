@@ -1,4 +1,4 @@
-# Otto Box - p5 Phone
+# Otto - p5 Phone
 
 A phone augmented-reality sketch. Point the rear camera at a tabletop, show it a centred ArUco marker, and an Otto anchors itself over the play area. The creature is drawn with the `Otto1.gif` sprite, and a join button connects several phones to the same shared room.
 
@@ -29,7 +29,7 @@ https://YOUR-USERNAME.github.io/YOUR-REPO-NAME/
 
 ## What is in the sketch
 
-**Otto Box** opens on a main menu with **PLAY**, **SPECTATE**, **INFO** and **SETTINGS**. The default view is the camera-free isometric board. Enable **SETTINGS → AR CAMERA** to open the rear camera and look for a centred ArUco marker:
+**Otto** opens on a main menu with **PLAY**, **SPECTATE**, **INFO** and **SETTINGS**. The default view is the camera-free isometric board. Enable **SETTINGS → AR CAMERA** to open the rear camera and look for a centred ArUco marker:
 
 - Each scan is downsampled to 480 × 270 and passed to `js-aruco2` using the `ARUCO_MIP_36h12` dictionary. Marker IDs 0–9 are accepted.
 - The marker's four detected corners fix the play area's centre, scale and orientation. The play area is a larger square centred on the marker, spanning **MARKER SPAN** marker widths across (default 10, adjustable in dev mode).
@@ -66,6 +66,8 @@ Decisions, in order, when the Otto looks around:
 
 Food lives in the shared room, so every phone sees the same pieces. Any phone tops the supply back up to six, which keeps the demo alive if the host's phone sleeps. One Otto per phone, and every other phone's Otto is a potential rival.
 
+Damage and healing appear as floating numbers just above each affected Otto's health bar. Hits and heals on the same Otto that land within **0.75 seconds** combine into one running total, so a direct hit and a burn tick stack together instead of flashing separately. Damage is red, healing is green with a **+** sign, and both drift upward and fade after the stack ends. Numbers also appear on other players' Ottos; remote damage is inferred from the health that phone broadcasts.
+
 ## Mutations
 
 Newborn Ottos mutate every stat within **±50%** of the parent. Each newborn also has a **10% chance** to gain the **FIRE** mutation and a **10% chance** to gain **REGEN**; a child of a parent with either mutation has a **20% chance** for that mutation. Fire Ottos show the fire overlay on the field and a **FIRE** badge on their stat card. Regen Ottos show the **OttoRegen.gif** sparkle overlay and a **REGEN** badge.
@@ -74,7 +76,7 @@ Fire attacks apply a burn for **10% of the hit damage per simulation second for 
 
 ## Otto names and the founder
 
-The first Otto in a colony is its **FOUNDER**. At creation it gets a generated colony-themed name, a **FOUNDER** tag, and can be renamed with **EDIT** on the creation screen or the name row of its stat card. The **RANDOMIZE** button rerolls its name, stats, sprite and colour within the allowed values, including stat reductions.
+The first Otto in a colony is its **FOUNDER**. At creation it gets a generated colony-themed name, a **FOUNDER** tag, and can be renamed with **EDIT** on the creation screen or the name row of its stat card. Renaming uses an in-game keyboard, so the native phone keyboard and its fullscreen interruption are avoided. The **RANDOMIZE** button rerolls its name, stats, sprite and colour within the allowed values, including stat reductions.
 
 The founder's name, stats, sprite and colour are saved locally. If the page is restarted, the creation screen defaults back to that founder instead of starting from scratch.
 
@@ -98,9 +100,21 @@ The game opens on the main menu: **PLAY**, **SPECTATE**, **INFO** and **SETTINGS
 - **SPECTATE** opens the field wheel and watches the chosen field. You can switch fields and pan/zoom/rotate the board, but cannot vote, place, store, examine, use dev tools, or read the day log. Your Ottos keep running.
 - The hamburger button in the top-left opens the main menu during play or spectate. The field keeps simulating behind the menu.
 - **INFO** explains stats, mutations, and controls.
-- **SETTINGS** contains AR camera, auto-skip, fullscreen and dev tools.
+- **SETTINGS** contains player name, AR camera, auto-skip, fullscreen and dev tools.
 - Lobby starts and day-end resumes use a centered top banner with **START GAME** or **NEXT DAY**, the ready tally and a countdown. The old top-right pause card is replaced by this banner.
 - The Otto creation screen only shows the **FIELD** picker; AR is controlled from Settings.
+
+## Player name and scoreboard
+
+The first time the app opens it asks for a player name with the in-game keyboard. The name is remembered on that device and can be changed later in **SETTINGS → PLAYER NAME**. Duplicate names are allowed.
+
+Each field has its own scoreboard in the top-right corner. Tap the header to collapse it to a small score pill; on phones it starts collapsed. Rows show **rank, player name and score**:
+
+- **+100** for a kill. The victim's phone reports the killer from the last hit, including burn damage, so only the real killer is credited.
+- **+20** at the end of each day to every player with at least one living Otto in that field.
+- The top three ranks use gold, silver and bronze badges, your own row is highlighted, and new points float up beside the panel.
+- Scores reset when the lobby is reset. The board is per field, so moving an Otto to another field starts that field's score from zero.
+
 
 ## Camera and field view
 
