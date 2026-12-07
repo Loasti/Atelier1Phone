@@ -127,6 +127,8 @@ The camera-free isometric board view is the default. Use **SETTINGS → AR CAMER
 - Every field has its own lobby, day clock, pause vote and daily log. Fields with living Ottos keep running even when another field is being viewed.
 - Pause votes for fields you are not viewing are auto-skipped, so those fields do not wait forever.
 - The board view uses the app's dark navy background with a grid, tilted field and upright Ottos. Colony rings follow the tilted ground.
+- Your own Ottos have a double colony ring; other players' Ottos keep a single, fainter ring so your colony stands out.
+- The active field's day appears as plain semitransparent **DAY N** text at the top centre. Before the field starts it reads **DAY 0**.
 - The board view adopts the last camera zoom, so placement Ottos and placed Ottos match the camera scale. Desktop: left-drag pans, right-drag rotates, and the mouse wheel zooms.
 - Phone: one-finger drag rotates, two-finger drag pans, and pinching zooms.
 - The **FIELD** button opens an alarm-style 0–9 wheel. Scroll to the field you want, then press **CONFIRM** to lock it in and close the picker. The picker shows whether the field is in lobby, running, paused, or empty, plus its day number.

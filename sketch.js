@@ -7731,21 +7731,41 @@ function ottoFillFor(asset, frame, color) {
   return set[index] || set[0] || null;
 }
 
-function drawColonyRing(ctx, cx, groundY, w, h, alpha, color, aspect = 1) {
+function drawColonyRing(
+  ctx,
+  cx,
+  groundY,
+  w,
+  h,
+  alpha,
+  color,
+  aspect = 1,
+  doubleRing = false,
+  strength = 1
+) {
   const rx = Math.max(8, w * 0.36);
   const ry = rx * aspect;
+  const lineScale = strength < 1 ? 0.72 : 1;
 
   ctx.save();
   ctx.fillStyle = rgbColor(color);
   ctx.strokeStyle = rgbColor(color);
 
-  ctx.globalAlpha = alpha * 0.16;
+  ctx.globalAlpha = alpha * 0.16 * strength;
   ctx.beginPath();
   ctx.ellipse(cx, groundY, rx, ry, 0, 0, Math.PI * 2);
   ctx.fill();
 
-  ctx.globalAlpha = alpha * 0.95;
-  ctx.lineWidth = Math.max(1.5, h * 0.028);
+  if (doubleRing) {
+    ctx.globalAlpha = alpha * 0.58;
+    ctx.lineWidth = Math.max(1.1, h * 0.017);
+    ctx.beginPath();
+    ctx.ellipse(cx, groundY, rx * 1.36, ry * 1.36, 0, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  ctx.globalAlpha = alpha * 0.95 * strength;
+  ctx.lineWidth = Math.max(1.2, h * 0.028 * lineScale);
   ctx.beginPath();
   ctx.ellipse(cx, groundY, rx, ry, 0, 0, Math.PI * 2);
   ctx.stroke();
@@ -7754,7 +7774,16 @@ function drawColonyRing(ctx, cx, groundY, w, h, alpha, color, aspect = 1) {
 
 // Isometric board rings follow the field's ground axes instead of using a
 // screen-axis ellipse, so they tilt and rotate with the floor.
-function drawColonyRingGround(ctx, fx, fy, size, alpha, color) {
+function drawColonyRingGround(
+  ctx,
+  fx,
+  fy,
+  size,
+  alpha,
+  color,
+  doubleRing = false,
+  strength = 1
+) {
   const g = fieldGroundBasis(fx, fy);
   const det = g.ax.x * g.ay.y - g.ax.y * g.ay.x;
   if (Math.abs(det) < 1e-6) return;
@@ -7766,19 +7795,30 @@ function drawColonyRingGround(ctx, fx, fy, size, alpha, color) {
     (OTTO_CROP.w / OTTO_CROP.h) *
     Math.max(0.35, size);
   const strokePx = Math.max(1.5, OTTO_UNITS_TALL * size * scale * 0.028);
+  const lineScale = strength < 1 ? 0.72 : 1;
 
   ctx.save();
   ctx.transform(g.ax.x, g.ax.y, g.ay.x, g.ay.y, g.x, g.y);
   ctx.fillStyle = rgbColor(color);
   ctx.strokeStyle = rgbColor(color);
 
-  ctx.globalAlpha = alpha * 0.16;
+  ctx.globalAlpha = alpha * 0.16 * strength;
   ctx.beginPath();
   ctx.arc(0, 0, radius, 0, Math.PI * 2);
   ctx.fill();
 
-  ctx.globalAlpha = alpha * 0.95;
-  ctx.lineWidth = strokePx / Math.max(0.001, scale);
+  if (doubleRing) {
+    ctx.globalAlpha = alpha * 0.58;
+    ctx.lineWidth =
+      (strokePx * 0.58) / Math.max(0.001, scale);
+    ctx.beginPath();
+    ctx.arc(0, 0, radius * 1.36, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  ctx.globalAlpha = alpha * 0.95 * strength;
+  ctx.lineWidth =
+    (strokePx * lineScale) / Math.max(0.001, scale);
   ctx.beginPath();
   ctx.arc(0, 0, radius, 0, Math.PI * 2);
   ctx.stroke();
@@ -7806,7 +7846,9 @@ function drawColonyRings() {
         o.pos.y,
         o.stats.size,
         alpha,
-        localColor
+        localColor,
+        true,
+        1
       );
       continue;
     }
@@ -7823,7 +7865,9 @@ function drawColonyRings() {
       h,
       alpha,
       localColor,
-      scale.y / scale.x
+      scale.y / scale.x,
+      true,
+      1
     );
   }
 
@@ -7836,7 +7880,16 @@ function drawColonyRings() {
     if (alpha < 0.01) continue;
     const ringColor = r.dev ? r.color : colonyColorFor(r.client);
     if (cameraOff) {
-      drawColonyRingGround(ctx, r.x, r.y, r.size, alpha, ringColor);
+      drawColonyRingGround(
+        ctx,
+        r.x,
+        r.y,
+        r.size,
+        alpha,
+        ringColor,
+        false,
+        0.42
+      );
       continue;
     }
     const p = fieldToScreen(r.x, r.y);
@@ -7851,7 +7904,9 @@ function drawColonyRings() {
       h,
       alpha,
       ringColor,
-      scale.y / scale.x
+      scale.y / scale.x,
+      false,
+      0.42
     );
   }
 }
@@ -9787,6 +9842,34 @@ function drawOttoPrompt() {
 
 // ----------------------------------------------------------------------- hud
 
+function drawDayCount() {
+  if (!dayCountVisible()) return;
+  const st = activeFieldState();
+  const day = st && st.started ? Math.max(1, st.day | 0) : 0;
+  const s = constrain(width * 0.031, 10, 16);
+
+  push();
+  textStyle(NORMAL);
+  textAlign(CENTER, TOP);
+  textSize(Math.max(13, s * 1.15));
+  fill(235, 250, 255, 115);
+  text(`DAY ${day}`, width / 2, 15);
+  pop();
+}
+
+function dayCountVisible() {
+  return (
+    !mainMenuOpen &&
+    !settingsOpen &&
+    !infoOpen &&
+    !nameEditorOpen &&
+    !allocationActive &&
+    !storageOpen &&
+    !placementActive &&
+    (playActive || spectateMode)
+  );
+}
+
 function drawHud() {
   const s = constrain(width * 0.031, 10, 16);
   const found = marker.found;
@@ -10100,6 +10183,7 @@ function drawHud() {
   pop();
 
   drawScoreboard();
+  drawDayCount();
 }
 
 function setDevMode(on) {
