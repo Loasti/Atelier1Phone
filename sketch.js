@@ -742,6 +742,7 @@ function ensureFieldLogState(fieldId) {
       counts: zeroLogCounts(),
       snapshot: null,
       dismissed: false,
+      manualOpen: false,
       scroll: 0,
     };
   }
@@ -971,8 +972,8 @@ function finishPauseVoteForField(p, fieldId) {
   }
 
   const log = ensureFieldLogState(fieldId);
-  log.snapshot = null;
-  log.dismissed = false;
+  log.dismissed = true;
+  log.manualOpen = false;
   log.scroll = 0;
 
   if (fieldId === activeFieldId) {
@@ -1494,6 +1495,7 @@ function resetDayLog(fieldId = activeFieldId) {
   log.counts = zeroLogCounts();
   log.snapshot = null;
   log.dismissed = false;
+  log.manualOpen = false;
   log.scroll = 0;
 }
 
@@ -1551,6 +1553,7 @@ function buildFieldLogSnapshot(fieldId, endedDay, showEmpty = false) {
     };
   }
   log.dismissed = !dayLogAutoShow;
+  log.manualOpen = false;
   log.scroll = 0;
   log.entries = [];
   log.counts = zeroLogCounts();
@@ -4462,9 +4465,8 @@ function dayLogVisible() {
   const log = activeFieldLog();
   return !!(
     log.snapshot &&
-    paused &&
+    (log.manualOpen || (paused && !log.dismissed)) &&
     !fieldIntroActive(activeFieldId) &&
-    !log.dismissed &&
     !allocationActive &&
     !storageOpen &&
     !placementActive &&
@@ -5127,11 +5129,11 @@ function toggleDayLogPanel() {
   if (!log.snapshot) return;
   if (dayLogVisible()) {
     log.dismissed = true;
+    log.manualOpen = false;
     dayLogDrag = null;
     return;
   }
   if (
-    paused &&
     !fieldIntroActive(activeFieldId) &&
     !allocationActive &&
     !storageOpen &&
@@ -5139,6 +5141,7 @@ function toggleDayLogPanel() {
     !colonyLost
   ) {
     log.dismissed = false;
+    log.manualOpen = true;
     dayLogDrag = null;
   }
 }
@@ -9968,7 +9971,7 @@ function drawTopActionButtons(s) {
     if (
       !allocationActive &&
       !colonyLost &&
-      paused &&
+      !fieldIntroActive(activeFieldId) &&
       log.snapshot
     ) {
       const logLabel = dayLogVisible() ? 'HIDE LOG' : 'DAY LOG';
@@ -11107,6 +11110,7 @@ function mousePressed() {
   if (dayLogVisible()) {
     if (hitRect(dayLogCloseHit, mouseX, mouseY)) {
       activeFieldLog().dismissed = true;
+      activeFieldLog().manualOpen = false;
       dayLogDrag = null;
       return false;
     }

@@ -91,8 +91,8 @@ When a day ends, the day transition plays and then the **DAY N LOG** appears as 
 - The full event list, scrollable by dragging inside the log or using the mouse wheel.
 - A scrollbar appears when there are more events than fit.
 - **SETTINGS → DAILY LOG** controls whether the log opens automatically at the end of a day.
-- The **DAY LOG** button beside **STORAGE** opens or hides the log at any pause. Its label changes to **HIDE LOG** while open.
-- Only the current day is kept; the next day starts a fresh log.
+- The **DAY LOG** button beside **STORAGE** always reopens the last completed log, even after you close it or resume the next day. Its label changes to **HIDE LOG** while open.
+- The next completed day replaces the stored log.
 
 ## Main menu and play flow
 
