@@ -4379,7 +4379,7 @@ function drawPauseOverlay() {
   const bannerW = Math.min(width - 32, Math.max(s * 18, width * 0.46));
   const bannerH = Math.max(70, s * 5.2);
   const bannerX = (width - bannerW) / 2;
-  const bannerY = 0;
+  const bannerY = 16;
   voteBannerVisible = true;
   voteBannerBottom = bannerY + bannerH;
 
@@ -4453,6 +4453,7 @@ function drawPauseOverlay() {
   }
 
   pop();
+  drawTopActionButtons(s);
 }
 
 // --------------------------------------------------------------- day log ui
@@ -4516,27 +4517,29 @@ function drawDayLog() {
   const dividerH = s * 0.9;
   const contentH = entries.length * lineH;
 
-  // The log now fills the viewport. Its content starts below both the top vote
-  // banner and the floating STORAGE / DAY LOG buttons.
-  const bannerReserve = Math.max(70, s * 5.2) + 8;
+  // The log is inset from the screen edges. Its top starts below the vote
+  // banner, while its text starts below both the banner and the floating
+  // STORAGE / DAY LOG buttons.
+  const margin = Math.max(6, s * 0.5);
+  const bannerReserve = 16 + Math.max(70, s * 5.2) + margin;
   const chipBottom = 16 + s * 4.85 + s * 1.9 + s * 0.5;
   const contentTop = Math.max(bannerReserve, chipBottom) + pad;
-  const cardX = 0;
-  const cardY = 0;
-  const cardW = width;
-  const cardH = height;
+  const cardX = margin;
+  const cardY = bannerReserve;
+  const cardW = width - margin * 2;
+  const cardH = height - cardY - margin;
 
   push();
   noStroke();
   fill(4, 10, 16, 228);
-  rect(cardX, cardY, cardW, cardH);
+  rect(cardX, cardY, cardW, cardH, 14);
   noFill();
   stroke(126, 255, 190, 80);
   strokeWeight(1);
-  rect(cardX + 0.5, cardY + 0.5, cardW - 1, cardH - 1);
+  rect(cardX, cardY, cardW, cardH, 14);
   noStroke();
 
-  const left = pad;
+  const left = cardX + pad;
   const innerW = cardW - pad * 2;
   let y = contentTop;
 
