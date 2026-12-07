@@ -53,6 +53,7 @@ const HEAL_FRACTION = 0.25; // fraction of max HP restored by eating
 const DAY_SECONDS = 60; // one day: food is tallied and reproduction is checked
 const DAY_INTRO_MS = 2400; // day-transition overlay duration
 const PLACEMENT_REVEAL_MS = 3000; // keep the pause visible after placing
+const BIRTH_REVEAL_MS = 5500; // show newborns before the pause can skip
 
 // An Otto burns ENERGY_PER_SIZE × its Size every day. The requirement is
 // derived from Size alone, so no editor or inheritance path can change it.
@@ -141,12 +142,13 @@ const STAT_ROWS = STAT_KEYS.map((key) => ({ key, ...STAT_DEFS[key] }));
 let cam;
 let scan;
 let arucoDetector = null;
-let cameraOff = false;
+let cameraOff = true; // board view is the default; AR is opt-in
 let manualFieldId = 0;
 let activeFieldId = 0;
 let noCamView = { panX: 0, panY: 0, zoom: 1, angle: Math.PI / 4 };
 let noCamTouchGesture = null;
 let noCamRightMouseDown = false;
+let noCamNativeRightX = null;
 let noCamGestureLastX = null;
 let noCamGestureLastY = null;
 let lastCameraFieldScale = 0;
@@ -220,6 +222,7 @@ let dayLogView = null;
 let dayLogDrag = null;
 let fieldLogStates = {}; // { [fieldId]: { entries, counts, snapshot, dismissed, scroll } }
 let processedFieldDay = {}; // local: last day processed for each field
+let fieldBirthRevealUntil = {}; // fieldId -> timestamp
 let seenFieldIntroTokens = new Set();
 let panel = { open: false, rows: [], drag: null };
 
@@ -339,15 +342,50 @@ async function setup() {
   const canvasEl = document.querySelector('canvas');
   if (canvasEl) {
     canvasEl.addEventListener('contextmenu', (event) => event.preventDefault());
-    canvasEl.addEventListener('mousedown', (event) => {
-      noCamRightMouseDown = event.button === 2;
-    });
-    canvasEl.addEventListener('mouseleave', () => {
-      noCamRightMouseDown = false;
-    });
   }
-  window.addEventListener('mouseup', (event) => {
-    if (event.button === 2) noCamRightMouseDown = false;
+  window.addEventListener(
+    'contextmenu',
+    (event) => {
+      if (cameraOff) event.preventDefault();
+    },
+    true
+  );
+  window.addEventListener(
+    'mousedown',
+    (event) => {
+      if (event.button === 2) {
+        noCamRightMouseDown = true;
+        noCamNativeRightX = event.clientX;
+      }
+    },
+    true
+  );
+  window.addEventListener(
+    'mousemove',
+    (event) => {
+      if (!noCamRightMouseDown) return;
+      const dx =
+        noCamNativeRightX == null ? 0 : event.clientX - noCamNativeRightX;
+      noCamNativeRightX = event.clientX;
+      if (cameraOff && noCamGesturesAllowed()) {
+        noCamView.angle += dx * 0.01;
+      }
+    },
+    true
+  );
+  window.addEventListener(
+    'mouseup',
+    (event) => {
+      if (event.button === 2) {
+        noCamRightMouseDown = false;
+        noCamNativeRightX = null;
+      }
+    },
+    true
+  );
+  window.addEventListener('blur', () => {
+    noCamRightMouseDown = false;
+    noCamNativeRightX = null;
   });
   pixelDensity(min(2, displayDensity()));
   frameRate(60);
@@ -697,6 +735,7 @@ function resetAllFieldStates() {
   shared.dayElapsed = 0;
   shared.pause = { active: false, day: 0, votes: {} };
   shared.dayIntro = null;
+  fieldBirthRevealUntil = {};
   syncActiveFieldView();
   initProcessedFieldDays();
 }
@@ -994,6 +1033,7 @@ function resetTracking() {
   dayLogDrag = null;
   resetAllFieldLogs();
   processedFieldDay = {};
+  fieldBirthRevealUntil = {};
   seenFieldIntroTokens.clear();
   dayIntroVisible = null;
   dayIntroLocalStart = 0;
@@ -2525,11 +2565,24 @@ function processColonyDayEndForField(fieldId, endedDay) {
     if (o.energy >= need * ENERGY_STORE_MULT) parents.push(o);
   }
 
-  // Close the book on the ended day, then start a fresh log for the new day.
-  buildFieldLogSnapshot(fieldKey, endedDay, colonyWasPresent);
-
   const before = ottos.filter((o) => (o.fieldId | 0) === fieldKey).length;
   for (const parent of parents) reproduce(parent);
+  const after = ottos.filter((o) => (o.fieldId | 0) === fieldKey).length;
+
+  if (after > before) {
+    fieldBirthRevealUntil[fieldKey] = Date.now() + BIRTH_REVEAL_MS;
+    separateOttos();
+    for (const o of ottos) {
+      if ((o.fieldId | 0) !== fieldKey) continue;
+      o.think = 0;
+      o.target = null;
+      o.wander = null;
+    }
+  }
+
+  // Close the book on the ended day after births have been logged, so the
+  // birth notifications appear at the end of the day they were made.
+  buildFieldLogSnapshot(fieldKey, endedDay, colonyWasPresent);
 
   for (const o of ottos) {
     if ((o.fieldId | 0) === fieldKey) o.energy = 0;
@@ -2541,17 +2594,6 @@ function processColonyDayEndForField(fieldId, endedDay) {
     storedChanged = true;
   }
   if (storedChanged) saveStoredOttos();
-
-  const after = ottos.filter((o) => (o.fieldId | 0) === fieldKey).length;
-  if (after > before) {
-    separateOttos();
-    for (const o of ottos) {
-      if ((o.fieldId | 0) !== fieldKey) continue;
-      o.think = 0;
-      o.target = null;
-      o.wander = null;
-    }
-  }
 
   syncMe();
 }
@@ -3420,6 +3462,8 @@ function updateFieldPauses() {
     const localInField = hasLivingOttoInField(ottos, fieldId);
     const introHere = fieldIntroActive(fieldId);
     const inactiveField = fieldId !== activeFieldId;
+    const revealUntil = fieldBirthRevealUntil[String(fieldId | 0)] || 0;
+    const revealDone = Date.now() >= revealUntil;
     const autoVoteThisField =
       inactiveField || (autoSkipDay && !p.initial);
     if (
@@ -3427,6 +3471,7 @@ function updateFieldPauses() {
       !p.forced &&
       localInField &&
       !introHere &&
+      revealDone &&
       Date.now() >=
         (inactiveField ? 0 : placementRevealUntil) &&
       window.shareClientId &&
@@ -3441,7 +3486,7 @@ function updateFieldPauses() {
 
     const tally = pauseTally(p.votes, fieldId);
     if (tally.needed > 0 && tally.have >= tally.needed) {
-      finishPauseVoteForField(p, fieldId);
+      if (revealDone) finishPauseVoteForField(p, fieldId);
       continue;
     }
 
@@ -3451,7 +3496,7 @@ function updateFieldPauses() {
           active: true,
           day: st.day,
           votes: Object.assign({}, p.votes || {}),
-          resumeAt: Date.now() + 10000,
+          resumeAt: Math.max(Date.now() + 10000, revealUntil),
           forced: !!p.forced,
           initial: !!p.initial,
         };
@@ -3804,6 +3849,8 @@ function drawPauseOverlay() {
     const resumeAt = p.resumeAt || 0;
     const remaining = resumeAt ? Math.max(0, resumeAt - Date.now()) : 0;
     const secs = Math.ceil(remaining / 1000);
+    const revealPending =
+      Date.now() < (fieldBirthRevealUntil[String(activeFieldId)] || 0);
 
     fill(180, 220, 240, 190);
     textSize(s * 0.62);
@@ -3811,8 +3858,12 @@ function drawPauseOverlay() {
       needed === 0
         ? 'WAITING FOR A COLONY'
         : majority
-        ? `${lobby ? 'STARTING' : 'RESUMING'} IN ${secs}s · ${have}/${needed}`
-        : `${lobby ? 'READY' : 'Waiting'}: ${have}/${needed}`,
+        ? revealPending
+          ? `NEW OTTO · VIEWING FIELD`
+          : `${lobby ? 'STARTING' : 'RESUMING'} IN ${secs}s · ${have}/${needed}`
+        : `${lobby ? 'READY' : 'Waiting'}: ${have}/${needed}${
+            revealPending ? ' · NEW OTTO' : ''
+          }`,
       cardX + 10,
       cardY + 6 + s * 1.15
     );
@@ -3877,8 +3928,7 @@ function dayLogVisible() {
     !allocationActive &&
     !storageOpen &&
     !placementActive &&
-    !colonyLost &&
-    !examineClone
+    !colonyLost
   );
 }
 
@@ -4393,11 +4443,13 @@ function editDraftOttoName() {
 // -------------------------------------------------------- camera / field view
 
 function loadViewPreferences() {
-  cameraOff = false;
+  cameraOff = true;
   manualFieldId = 0;
   activeFieldId = 0;
   try {
-    cameraOff = localStorage.getItem(CAMERA_MODE_KEY) === 'off';
+    // Only an explicit AR opt-in restores the camera; everything else starts
+    // in the board view.
+    cameraOff = localStorage.getItem(CAMERA_MODE_KEY) !== 'on';
     const saved = parseInt(localStorage.getItem(FIELD_ID_KEY), 10);
     if (Number.isFinite(saved) && saved >= 0 && saved <= 9) {
       manualFieldId = saved;
@@ -4551,6 +4603,7 @@ function noCamGesturesAllowed() {
 }
 
 function updateNoCamGesture() {
+  if (noCamRightMouseDown) return;
   const list = Array.isArray(touches) ? touches : [];
   const lastX =
     noCamGestureLastX == null ? mouseX : noCamGestureLastX;
@@ -4590,7 +4643,7 @@ function updateNoCamGesture() {
 
   if (list.length === 1) {
     noCamTouchGesture = { mode: 'one' };
-    noCamView.angle += dx * 0.01;
+    noCamView.angle -= dx * 0.01;
     noCamGestureLastX = mouseX;
     noCamGestureLastY = mouseY;
     return;
@@ -4990,7 +5043,7 @@ function drawAllocationScreen() {
     });
   } else if (cameraOff) {
     controls.push({
-      label: 'CAM ON',
+      label: 'ENABLE AR',
       action: 'toggle',
       tone: [126, 255, 190],
     });
@@ -5292,18 +5345,14 @@ function placementDragGap() {
   return constrain(height * 0.02, 10, 24);
 }
 
+function placementPreviewHeight(info) {
+  const base = Math.max(80, Math.min(width, height) * 0.22);
+  return base * Math.max(0.4, info && info.size ? info.size : 1);
+}
+
 function placementOttoHeightAt(sx, sy) {
   const info = placementPreviewInfo();
-  if (!info) return Math.min(width, height) * 0.18;
-
-  let groundScale = Math.max(1, Math.min(width, height) * 0.07);
-  if (field.ok) {
-    const spot = screenToField(sx, sy);
-    if (spot) {
-      groundScale = constrain(fieldScreenScale(spot.x, spot.y).avg, 4, 200);
-    }
-  }
-  return OTTO_UNITS_TALL * info.size * groundScale * 1.06;
+  return placementPreviewHeight(info);
 }
 
 function resetPlacementDrag() {
@@ -5372,7 +5421,7 @@ function placementDragMetrics() {
     }
   }
 
-  const h = OTTO_UNITS_TALL * info.size * groundScale;
+  const h = placementPreviewHeight(info);
   const w = h * (OTTO_CROP.w / OTTO_CROP.h);
   return { info, x, y, w, h, groundScale };
 }
@@ -5566,6 +5615,11 @@ function drawPlacementDragOtto() {
     ctx.restore();
   }
 
+  // Draw the preview at a fixed on-screen size so it stays large and close
+  // in both camera and board modes. The placed Otto still uses the field's
+  // ground scale, so it settles into the world once dropped.
+  const previewScale =
+    m.h / (OTTO_UNITS_TALL * Math.max(0.001, m.info.size) * 1.012);
   drawOttoAt(
     pose.x,
     pose.y,
@@ -5576,7 +5630,7 @@ function drawPlacementDragOtto() {
     1,
     m.info.color,
     m.info.asset,
-    m.groundScale * 1.04,
+    previewScale,
     placementDragTilt,
     m.info.fire,
     0
@@ -7450,7 +7504,7 @@ function drawHud() {
 
   // Camera / no-camera view toggle.
   if (!panel.open) {
-    const camLabel = cameraOff ? 'CAM ON' : 'CAM OFF';
+    const camLabel = cameraOff ? 'ENABLE AR' : 'CAM OFF';
     textSize(s * 0.58);
     const cw = textWidth(camLabel) + 22;
     const cx = (autoHit ? autoHit.x + autoHit.w : 18) + 10;
@@ -7825,31 +7879,20 @@ function drawNoCamControls() {
   const s = constrain(width * 0.031, 10, 16);
   const h = s * 1.9;
   const y = height - h - 16;
-  let x = 18;
+  const x = 18;
 
   textSize(s * 0.58);
   const fieldW = textWidth('FIELD ' + activeFieldId) + 18;
   fieldIdHit = { x, y, w: fieldW, h };
-  drawStoragePill(x, y, fieldW, h, 'FIELD ' + activeFieldId, true, [126, 255, 190]);
-  x += fieldW + 8;
-
-  const buttons = [
-    ['−', 'zoomOut'],
-    ['+', 'zoomIn'],
-    ['↺', 'rotateLeft'],
-    ['↻', 'rotateRight'],
-  ];
-  for (const [label, action] of buttons) {
-    textSize(s * 0.72);
-    const w = Math.max(32, textWidth(label) + 18);
-    const hit = { x, y, w, h };
-    if (action === 'zoomOut') noCamZoomOutHit = hit;
-    else if (action === 'zoomIn') noCamZoomInHit = hit;
-    else if (action === 'rotateLeft') noCamRotateLeftHit = hit;
-    else noCamRotateRightHit = hit;
-    drawStoragePill(x, y, w, h, label, true, [140, 230, 255]);
-    x += w + 6;
-  }
+  drawStoragePill(
+    x,
+    y,
+    fieldW,
+    h,
+    'FIELD ' + activeFieldId,
+    true,
+    [126, 255, 190]
+  );
 
   fill(150, 205, 230, 160);
   textAlign(LEFT, CENTER);
@@ -8212,22 +8255,6 @@ function mousePressed() {
   if (cameraOff) {
     if (hitRect(fieldIdHit, mouseX, mouseY)) {
       editManualFieldId();
-      return false;
-    }
-    if (hitRect(noCamZoomOutHit, mouseX, mouseY)) {
-      noCamView.zoom = constrain(noCamView.zoom * 0.84, 0.35, 3);
-      return false;
-    }
-    if (hitRect(noCamZoomInHit, mouseX, mouseY)) {
-      noCamView.zoom = constrain(noCamView.zoom * 1.18, 0.35, 3);
-      return false;
-    }
-    if (hitRect(noCamRotateLeftHit, mouseX, mouseY)) {
-      noCamView.angle -= Math.PI / 12;
-      return false;
-    }
-    if (hitRect(noCamRotateRightHit, mouseX, mouseY)) {
-      noCamView.angle += Math.PI / 12;
       return false;
     }
   }

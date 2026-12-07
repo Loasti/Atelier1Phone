@@ -29,14 +29,14 @@ https://YOUR-USERNAME.github.io/YOUR-REPO-NAME/
 
 ## What is in the sketch
 
-**Otto Box** opens the rear camera and looks for a centred ArUco marker:
+**Otto Box** starts in a camera-free isometric board view. Tap **ENABLE AR** to open the rear camera and look for a centred ArUco marker:
 
 - Each scan is downsampled to 480 × 270 and passed to `js-aruco2` using the `ARUCO_MIP_36h12` dictionary. Marker IDs 0–9 are accepted.
 - The marker's four detected corners fix the play area's centre, scale and orientation. The play area is a larger square centred on the marker, spanning **MARKER SPAN** marker widths across (default 10, adjustable in dev mode).
 - The marker's perspective is smoothed and mapped onto the field homography. Food, other Ottos and every movement in the rules are measured in field units, so behaviour stays physical when the phone moves closer or further away.
 - The Otto is drawn from the animated `Otto1.gif` sprite, cropped to the creature and scaled by its **Size** stat.
 - Placing an Otto no longer starts the day by itself. The room enters a **lobby pause**, and only active colonies vote. A simple majority starts a 10-second countdown; a unanimous vote starts immediately. The first day begins with a **LOBBY → DAY 1** transition.
-- Placement is a drag: the screen dims, the Otto appears in the centre, and you drag it into the field. Dropping inside places it immediately when a pause is open; otherwise it is queued for the next pause. Dropping outside returns it to the centre. Tapping inside the field remains a shortcut.
+- Placement is a drag: the screen dims, the Otto appears large in the centre, and you drag it into the field. Dropping inside places it immediately when a pause is open; otherwise it is queued for the next pause. Dropping outside returns it to the centre. Tapping inside the field remains a shortcut.
 - Every day change plays a short shared day-transition overlay. Votes are held until the overlay finishes, so every phone sees the new day together.
 - Every quarter second the Otto picks the nearest thing inside its **Sight**: food it can eat, or another player's Otto. It then wanders, eats, flees or hunts. Its position is broadcast to the room, so each phone sees the other players' creatures in the same field.
 - A **JOIN SHARED SPACE** button appears in the HUD. Tapping it connects this phone to the class room (`a1-orbit`) on the p5-phone Share server; the HUD then shows how many phones are online. Playing solo stays available if you never join.
@@ -90,14 +90,14 @@ When a day ends, the day transition plays and then a large **DAY N LOG** card ap
 
 ## Camera and field view
 
-The main HUD **CAM** button stops the camera stream and switches to an isometric board view. Simulation continues, all normal interactions stay available, and the phone remembers the last view mode.
+The game starts in the camera-free isometric board view. Tap **ENABLE AR** in the HUD to open the rear camera; **CAM OFF** returns to the board view. Simulation continues in either mode, and an explicit AR opt-in is remembered for the next visit.
 
 - **Different ArUco IDs are different fields.** Ottos and food are assigned to a field; only the active field is drawn and interacted with.
 - Every field has its own lobby, day clock, pause vote and daily log. Fields with living Ottos keep running even when another field is being viewed.
 - Pause votes for fields you are not viewing are auto-skipped, so those fields do not wait forever.
 - The board view uses the app's dark navy background with a grid, tilted field and upright Ottos. Colony rings follow the tilted ground.
 - The board view adopts the last camera zoom, so placement Ottos and placed Ottos match the camera scale. Desktop: left-drag pans, right-drag rotates, and the mouse wheel zooms.
-- Phone: one-finger drag rotates, two-finger drag pans, and pinching zooms. The **+ / -** and rotate buttons also work.
+- Phone: one-finger drag rotates, two-finger drag pans, and pinching zooms.
 - The **FIELD** button opens a manual field ID input from 0-9, so a field can be viewed without any marker.
 - In the creation screen, the same **FIELD** button chooses which field the new Otto belongs to.
 - To move an Otto between fields, store it, switch to the destination field, then place it from storage. Storing your last field Otto opens the storage main menu.
