@@ -49,11 +49,13 @@ The **centre marker** is a printed `ARUCO_MIP_36h12` marker with an ID from 0–
 | Stat | Starting value | What it does |
 | --- | --- | --- |
 | Attack | 10 | Damage in a fight. On contact the Otto with the higher Attack spends less energy. |
-| Speed | 2.5 | Field units per second. Wandering is slower than walking to food or a rival. |
+| Speed | 2 | Field units per second. Wandering is slower than walking to food or a rival. |
 | Size | 1 | Scales the sprite, and counts as threat: a larger Otto is scarier to others. |
 | Sight | 8 | Radius, in field units, in which food and other Ottos are noticed. |
 | Aggression | 10 | Compared with ten times the other Otto's Size. Below it the Otto flees; at or above it the Otto hunts. |
 | EnergyRequirement | 50 | Food units needed per day. Energy drains steadily, and a one-minute day burns the whole requirement. |
+
+The default **SPEED** is 2 field units per second. Each point spent on speed adds 0.1. Saved Ottos from before the base-speed change are shifted up by 1 on load so their spent points keep the same effect.
 
 Decisions, in order, when the Otto looks around:
 

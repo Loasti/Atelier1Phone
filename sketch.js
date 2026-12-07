@@ -138,6 +138,7 @@ const STAT_DEFS = {
 };
 const STAT_KEYS = Object.keys(STAT_DEFS);
 const STAT_ROWS = STAT_KEYS.map((key) => ({ key, ...STAT_DEFS[key] }));
+const BASE_SPEED = 2; // default SPEED stat; movement is in field units per second
 
 let cam;
 let scan;
@@ -1120,7 +1121,7 @@ function resetTracking() {
 function defaultStats() {
   return {
     attack: 10,
-    speed: 1,
+    speed: BASE_SPEED,
     size: 1,
     sight: 8,
     aggression: 9,
@@ -1511,7 +1512,7 @@ function startExamine(target, kind = 'local') {
       maxHp: target.maxHp || MAX_HP,
       stats: {
         attack: target.attack,
-        speed: target.speed || 1,
+        speed: target.speed || BASE_SPEED,
         size: target.size,
         sight: target.sight,
         aggression: target.aggression,
@@ -1732,7 +1733,7 @@ function drawStatsCard() {
       ? ref.stats
       : {
           attack: ref.attack,
-          speed: ref.speed == null ? 1 : ref.speed,
+          speed: ref.speed == null ? BASE_SPEED : ref.speed,
           size: ref.size,
           sight: ref.sight,
           aggression: ref.aggression,
@@ -2943,7 +2944,7 @@ function updateChase(o, dt) {
   if (o.chaseElapsed < 1.0) return;
 
   const d = Math.hypot(foe.x - o.pos.x, foe.y - o.pos.y);
-  const foeSpeed = numberOr(foe.speed, 1);
+  const foeSpeed = numberOr(foe.speed, BASE_SPEED);
   const faster = foeSpeed > o.stats.speed * 1.05;
   const grown = d - o.chaseStartDist;
 
@@ -3595,7 +3596,7 @@ function updateRemote(dt) {
             ty: data.y,
             size: 1,
             attack: 10,
-            speed: 1,
+            speed: BASE_SPEED,
             aggression: 10,
             sight: 8,
             hp: MAX_HP,
@@ -4201,6 +4202,7 @@ function saveStoredOttos() {
       STORAGE_KEY,
       JSON.stringify({
         colorIndex: teamColorIndex,
+        speedBase: BASE_SPEED,
         ottos: storedOttos.map(storedOttoData),
       })
     );
@@ -4228,6 +4230,19 @@ function createStoredOtto(s) {
   return o;
 }
 
+function migrateSavedSpeed(stats, fromBase) {
+  const from = numberOr(fromBase, 1);
+  const delta = BASE_SPEED - from;
+  if (!stats || !delta) return false;
+  const def = STAT_DEFS.speed;
+  stats.speed = constrain(
+    numberOr(stats.speed, from) + delta,
+    def.min,
+    def.max
+  );
+  return true;
+}
+
 function loadStoredOttos() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
@@ -4241,11 +4256,14 @@ function loadStoredOttos() {
       if (data && typeof data.colorIndex === 'number' && COLONY_COLORS[data.colorIndex]) {
         teamColorIndex = data.colorIndex;
       }
+      const savedBase = Number(data && data.speedBase);
+      const fromBase = Number.isFinite(savedBase) ? savedBase : 1;
       storedOttos = [];
       let migrated = false;
       for (const s of list) {
         if (!s || !s.stats) continue;
         if (!cleanOttoName(s.name)) migrated = true;
+        if (migrateSavedSpeed(s.stats, fromBase)) migrated = true;
         const o = createStoredOtto(s);
         if (storedOttos.some((entry) => entry.id === o.id)) {
           o.id = nextOttoId++;
@@ -4263,6 +4281,7 @@ function loadStoredOttos() {
     if (!legacy) return;
     const s = JSON.parse(legacy);
     if (s && s.stats) {
+      migrateSavedSpeed(s.stats, 1);
       if (typeof s.colorIndex === 'number' && COLONY_COLORS[s.colorIndex]) {
         teamColorIndex = s.colorIndex;
       }
@@ -4317,7 +4336,22 @@ function loadFounderProfile() {
   try {
     const raw = localStorage.getItem(FOUNDER_STORAGE_KEY);
     if (!raw) return;
-    founderProfile = normalizeFounderProfile(JSON.parse(raw));
+    const rawData = JSON.parse(raw);
+    founderProfile = normalizeFounderProfile(rawData);
+    if (founderProfile) {
+      const savedBase = Number(rawData.speedBase);
+      const fromBase = Number.isFinite(savedBase) ? savedBase : 1;
+      if (migrateSavedSpeed(founderProfile.stats, fromBase)) {
+        try {
+          localStorage.setItem(
+            FOUNDER_STORAGE_KEY,
+            JSON.stringify({ ...founderProfile, speedBase: BASE_SPEED })
+          );
+        } catch (e) {
+          // Storage is optional; keep the migrated profile in memory.
+        }
+      }
+    }
     if (founderProfile && founderProfile.name) {
       draftOttoName = founderProfile.name;
     }
@@ -4334,6 +4368,7 @@ function saveFounderProfile(o) {
     maxHp: o.maxHp || MAX_HP,
     assetIndex: o.assetIndex == null ? null : o.assetIndex,
     colorIndex: teamColorIndex,
+    speedBase: BASE_SPEED,
   };
   founderProfile = data;
   try {
