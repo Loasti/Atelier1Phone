@@ -209,6 +209,7 @@ let nextOttoId = 1;
 let hpNumberStates = new Map();
 let damageNumbersOn = true;
 let healingNumbersOn = true;
+let compoundNumbersOn = true;
 let ottoAssets = []; // { gif, layer, fills } for each sprite asset
 let fireFrames = []; // downscaled frames of OttoFire.gif
 let fireFrameDelays = [];
@@ -270,6 +271,7 @@ let settingsBackHit = null;
 let settingsNameHit = null;
 let settingsDamageHit = null;
 let settingsHealingHit = null;
+let settingsCompoundHit = null;
 let settingsArHit = null;
 let settingsAutoHit = null;
 let settingsFullHit = null;
@@ -419,6 +421,7 @@ const FOUNDER_STORAGE_KEY = 'otto-founder-v1';
 const USERNAME_KEY = 'otto-username-v1';
 const DAMAGE_NUMBERS_KEY = 'otto-damage-numbers-v1';
 const HEALING_NUMBERS_KEY = 'otto-healing-numbers-v1';
+const COMPOUND_NUMBERS_KEY = 'otto-compound-numbers-v1';
 const CAMERA_MODE_KEY = 'otto-camera-mode-v1';
 const FIELD_ID_KEY = 'otto-field-id-v1';
 const CAMERA_SCALE_KEY = 'otto-camera-scale-v1';
@@ -4122,12 +4125,8 @@ function hpNumberState(key) {
       y: 0,
       size: 1,
       lastSeen: 0,
-      damage: 0,
-      damageAt: 0,
-      damageLastAt: 0,
-      healing: 0,
-      healingAt: 0,
-      healingLastAt: 0,
+      damageNumbers: [],
+      healingNumbers: [],
     };
     hpNumberStates.set(key, state);
   }
@@ -4139,26 +4138,22 @@ function applyHpNumber(state, amount, kind) {
   if (kind === 'damage' && !damageNumbersOn) return;
   if (kind === 'healing' && !healingNumbersOn) return;
   const now = millis();
-  if (kind === 'damage') {
-    if (
-      state.damage <= 0 ||
-      now - state.damageLastAt > HP_NUMBER_STACK_MS
-    ) {
-      state.damage = 0;
+  const list =
+    kind === 'damage' ? state.damageNumbers : state.healingNumbers;
+
+  if (compoundNumbersOn) {
+    const current = list.length ? list[list.length - 1] : null;
+    if (current && now - current.lastAt <= HP_NUMBER_STACK_MS) {
+      current.value += amount;
+      current.at = now;
+      current.lastAt = now;
+    } else {
+      list.length = 0;
+      list.push({ value: amount, at: now, lastAt: now });
     }
-    state.damage += amount;
-    state.damageAt = now;
-    state.damageLastAt = now;
   } else {
-    if (
-      state.healing <= 0 ||
-      now - state.healingLastAt > HP_NUMBER_STACK_MS
-    ) {
-      state.healing = 0;
-    }
-    state.healing += amount;
-    state.healingAt = now;
-    state.healingLastAt = now;
+    list.push({ value: amount, at: now, lastAt: now });
+    if (list.length > 8) list.splice(0, list.length - 8);
   }
   state.lastSeen = now;
 }
@@ -4211,14 +4206,13 @@ function drawHpNumbers() {
   if (!field.ok || fieldLock < 0.01) return;
   const now = millis();
   for (const [key, state] of hpNumberStates) {
-    const damageAge = now - state.damageAt;
-    const healingAge = now - state.healingAt;
-    const damageActive =
-      damageNumbersOn && state.damage > 0 && damageAge < HP_NUMBER_LIFE_MS;
-    const healingActive =
-      healingNumbersOn && state.healing > 0 && healingAge < HP_NUMBER_LIFE_MS;
-
-    if (!damageActive && !healingActive) {
+    state.damageNumbers = state.damageNumbers.filter(
+      (n) => now - n.at < HP_NUMBER_LIFE_MS
+    );
+    state.healingNumbers = state.healingNumbers.filter(
+      (n) => now - n.at < HP_NUMBER_LIFE_MS
+    );
+    if (!state.damageNumbers.length && !state.healingNumbers.length) {
       if (now - state.lastSeen > 1600) hpNumberStates.delete(key);
       continue;
     }
@@ -4233,30 +4227,38 @@ function drawHpNumbers() {
     const alphaScale = fieldLock;
 
     let y = baseY;
-    if (damageActive) {
+    const damages = damageNumbersOn
+      ? state.damageNumbers.slice(-6).reverse()
+      : [];
+    for (const number of damages) {
       drawHpNumberText(
-        state.damage,
+        number.value,
         p.x,
         y,
         [255, 92, 92],
-        damageAge,
+        now - number.at,
         px,
         alphaScale,
         'damage'
       );
-      y -= px * 1.04;
+      y -= px * 1.02;
     }
-    if (healingActive) {
+
+    const heals = healingNumbersOn
+      ? state.healingNumbers.slice(-6).reverse()
+      : [];
+    for (const number of heals) {
       drawHpNumberText(
-        state.healing,
+        number.value,
         p.x,
         y,
         [126, 255, 190],
-        healingAge,
+        now - number.at,
         px,
         alphaScale,
         'healing'
       );
+      y -= px * 1.02;
     }
   }
 }
@@ -5033,6 +5035,7 @@ function loadViewPreferences() {
     cameraOff = localStorage.getItem(CAMERA_MODE_KEY) !== 'on';
     damageNumbersOn = localStorage.getItem(DAMAGE_NUMBERS_KEY) !== 'off';
     healingNumbersOn = localStorage.getItem(HEALING_NUMBERS_KEY) !== 'off';
+    compoundNumbersOn = localStorage.getItem(COMPOUND_NUMBERS_KEY) !== 'off';
     const saved = parseInt(localStorage.getItem(FIELD_ID_KEY), 10);
     if (Number.isFinite(saved) && saved >= 0 && saved <= 9) {
       manualFieldId = saved;
@@ -5049,6 +5052,7 @@ function saveHpNumberPreferences() {
   try {
     localStorage.setItem(DAMAGE_NUMBERS_KEY, damageNumbersOn ? 'on' : 'off');
     localStorage.setItem(HEALING_NUMBERS_KEY, healingNumbersOn ? 'on' : 'off');
+    localStorage.setItem(COMPOUND_NUMBERS_KEY, compoundNumbersOn ? 'on' : 'off');
   } catch (e) {
     // Preferences are optional.
   }
@@ -5057,7 +5061,9 @@ function saveHpNumberPreferences() {
 function toggleDamageNumbers() {
   damageNumbersOn = !damageNumbersOn;
   if (!damageNumbersOn) {
-    for (const state of hpNumberStates.values()) state.damage = 0;
+    for (const state of hpNumberStates.values()) {
+      state.damageNumbers = [];
+    }
   }
   saveHpNumberPreferences();
 }
@@ -5065,7 +5071,18 @@ function toggleDamageNumbers() {
 function toggleHealingNumbers() {
   healingNumbersOn = !healingNumbersOn;
   if (!healingNumbersOn) {
-    for (const state of hpNumberStates.values()) state.healing = 0;
+    for (const state of hpNumberStates.values()) {
+      state.healingNumbers = [];
+    }
+  }
+  saveHpNumberPreferences();
+}
+
+function toggleCompoundNumbers() {
+  compoundNumbersOn = !compoundNumbersOn;
+  for (const state of hpNumberStates.values()) {
+    state.damageNumbers = [];
+    state.healingNumbers = [];
   }
   saveHpNumberPreferences();
 }
@@ -9240,10 +9257,61 @@ function drawMainMenu() {
   );
 }
 
+function drawSettingsDescriptions(rows, cardX, cardW, s) {
+  if (!rows || !rows.length) return;
+  let hovered = null;
+  for (const row of rows) {
+    if (hitRect(row, mouseX, mouseY)) {
+      hovered = row;
+      break;
+    }
+  }
+  if (!hovered || !hovered.description) return;
+
+  const panelX = cardX + cardW + 16;
+  const available = width - panelX - 16;
+  if (available < 140) return;
+  const panelW = Math.min(244, available);
+  const pad = s * 0.9;
+  const titleSize = Math.max(10, s * 0.72);
+  const descSize = Math.max(9, s * 0.62);
+  const lines = wrapInfoText(hovered.description, descSize, panelW - pad * 2);
+  const titleH = titleSize * 1.35;
+  const panelH =
+    pad * 2 + titleH + s * 0.35 + lines.length * descSize * 1.45;
+  const panelY = constrain(hovered.y, 16, Math.max(16, height - panelH - 16));
+
+  noStroke();
+  fill(4, 10, 16, 170);
+  rect(panelX + 4, panelY + 4, panelW, panelH, 12);
+  fill(6, 14, 22, 242);
+  rect(panelX, panelY, panelW, panelH, 12);
+  noFill();
+  stroke(140, 230, 255, 90);
+  strokeWeight(1);
+  rect(panelX, panelY, panelW, panelH, 12);
+  stroke(140, 230, 255, 55);
+  line(cardX + cardW + 4, hovered.y + hovered.h / 2, panelX, hovered.y + hovered.h / 2);
+  noStroke();
+
+  textAlign(LEFT, TOP);
+  textStyle(NORMAL);
+  fill(240, 252, 255, 235);
+  textSize(titleSize);
+  text(hovered.label, panelX + pad, panelY + pad);
+  fill(160, 205, 228, 205);
+  textSize(descSize);
+  let textY = panelY + pad + titleH + s * 0.35;
+  for (const line of lines) {
+    text(line, panelX + pad, textY);
+    textY += descSize * 1.45;
+  }
+}
+
 function drawSettingsScreen() {
   const s = constrain(width * 0.031, 10, 16);
   const cardW = Math.min(width - 28, 380);
-  const cardH = Math.min(height - 24, Math.max(340, s * 27));
+  const cardH = Math.min(height - 24, Math.max(350, s * 28));
   const cardX = (width - cardW) / 2;
   const cardY = (height - cardH) / 2;
 
@@ -9297,12 +9365,15 @@ function drawSettingsScreen() {
   const listBottom = cardY + cardH - s * 0.8;
   const rowH = Math.max(
     18,
-    Math.min(s * 2.8, (listBottom - listTop - gap * 6) / 7)
+    Math.min(s * 2.8, (listBottom - listTop - gap * 7) / 8)
   );
+  const settingsRows = [];
   let y = listTop;
 
-  const row = (label, value, tone, enabled) => {
+  const row = (label, value, tone, enabled, description) => {
     const hit = { x: cardX + 16, y, w: rowW, h: rowH };
+    hit.label = label;
+    hit.description = description || '';
     noFill();
     stroke(
       enabled
@@ -9327,6 +9398,7 @@ function drawSettingsScreen() {
     textSize(s * 0.72);
     text(value, hit.x + hit.w - 12, hit.y + hit.h / 2 + 1);
     y += hit.h + gap;
+    settingsRows.push(hit);
     return hit;
   };
 
@@ -9334,44 +9406,60 @@ function drawSettingsScreen() {
     'PLAYER NAME',
     playerName || 'SET NAME',
     [255, 230, 150],
-    true
+    true,
+    'Change the name other players see. Stored on this device.'
   );
   settingsDamageHit = row(
     'DAMAGE NUMBERS',
     damageNumbersOn ? 'ON' : 'OFF',
     [255, 120, 110],
-    true
+    true,
+    'Show red damage totals floating above the affected HP bar.'
   );
   settingsHealingHit = row(
     'HEALING NUMBERS',
     healingNumbersOn ? 'ON' : 'OFF',
     [126, 255, 190],
-    true
+    true,
+    'Show green healing totals floating above the affected HP bar.'
+  );
+  settingsCompoundHit = row(
+    'COMPOUND NUMBERS',
+    compoundNumbersOn ? 'ON' : 'OFF',
+    [200, 220, 255],
+    true,
+    'ON merges hits within 0.75s into one total. OFF shows each hit separately.'
   );
   settingsArHit = row(
     'AR CAMERA',
     cameraOff ? 'ENABLE' : 'DISABLE',
     [126, 255, 190],
-    true
+    true,
+    'Use the rear camera and an ArUco marker instead of the board view.'
   );
   settingsAutoHit = row(
     'AUTO SKIP',
     autoSkipDay ? 'ON' : 'OFF',
     [140, 230, 255],
-    true
+    true,
+    'Automatically vote to start the next day when the game pauses.'
   );
   settingsFullHit = row(
     'FULLSCREEN',
     isPageFullscreen() ? 'EXIT' : 'ENTER',
     [255, 205, 120],
-    true
+    true,
+    'Enter or leave fullscreen on this device.'
   );
   settingsDevHit = row(
     'DEV TOOLS',
     devMode ? 'ON' : 'OFF',
     [255, 180, 140],
-    true
+    true,
+    'Open the PIN-protected tuning tools for speed, food and resets.'
   );
+
+  drawSettingsDescriptions(settingsRows, cardX, cardW, s);
 }
 
 function wrapInfoText(text, size, maxW) {
@@ -10414,6 +10502,10 @@ function handleMainMenuPress() {
       toggleHealingNumbers();
       return;
     }
+    if (hitRect(settingsCompoundHit, mouseX, mouseY)) {
+      toggleCompoundNumbers();
+      return;
+    }
     if (hitRect(settingsArHit, mouseX, mouseY)) {
       toggleCameraMode();
       return;
@@ -11096,6 +11188,7 @@ function resetUiHits() {
   settingsNameHit = null;
   settingsDamageHit = null;
   settingsHealingHit = null;
+  settingsCompoundHit = null;
   scoreboardHit = null;
   scoreboardHeaderHit = null;
   scoreboardPanelHit = null;
