@@ -167,6 +167,17 @@ let lastCameraFieldScale = 0;
 let cameraToggleHit = null;
 let cameraStartHit = null;
 let fieldIdHit = null;
+let fieldPickerOpen = false;
+let fieldPickerValue = 0;
+let fieldPickerDragging = false;
+let fieldPickerDragStartY = 0;
+let fieldPickerDragStartValue = 0;
+let fieldPickerRowH = 40;
+let fieldPickerCenterY = 0;
+let fieldPickerWheelHit = null;
+let fieldPickerCloseHit = null;
+let fieldPickerConfirmHit = null;
+let fieldPickerCardHit = null;
 let noCamZoomInHit = null;
 let noCamZoomOutHit = null;
 let noCamRotateLeftHit = null;
@@ -205,6 +216,8 @@ let scanTick = 0;
 let joinHit = null;
 let fullscreenHit = null;
 let yesHit = null;
+let voteBannerVisible = false;
+let voteBannerBottom = 0;
 let autoHit = null;
 let autoSkipDay = false;
 let speedHits = [];
@@ -217,6 +230,36 @@ let pauseAllHit = null;
 let resetLobbyHit = null;
 let resetLobbyArmedUntil = 0;
 let lastLobbyResetId = 0;
+let mainMenuOpen = true;
+let settingsOpen = false;
+let infoOpen = false;
+let spectateMode = false;
+let spectateRestoreCameraOff = null;
+let playActive = false;
+let fieldPickerPurpose = null;
+let hamburgerHit = null;
+let menuPlayHit = null;
+let menuSpectateHit = null;
+let menuInfoHit = null;
+let menuSettingsHit = null;
+let menuRetryHit = null;
+let settingsBackHit = null;
+let settingsArHit = null;
+let settingsAutoHit = null;
+let settingsFullHit = null;
+let settingsDevHit = null;
+let infoBackHit = null;
+let infoView = null;
+let infoScroll = 0;
+let infoScrollMax = 0;
+let infoDrag = null;
+let ottoPromptOpen = false;
+let ottoPromptArmed = false;
+let ottoPromptField = null;
+let ottoPromptStoredHit = null;
+let ottoPromptCreateHit = null;
+let ottoPromptBackHit = null;
+let ottoPromptDismissedField = null;
 let dayLog = [];
 let dayLogCounts = {
   born: 0,
@@ -323,6 +366,8 @@ let placementDragGrabDX = 0;
 let placementDragGrabDY = 0;
 let placementDragPointerX = 0;
 let placementDragPointerY = 0;
+let placementSizeT = 0;
+let placementSizeTarget = 0;
 let colonySpawned = false;
 let colonyLost = false;
 let storedOttos = [];
@@ -566,20 +611,6 @@ function shareReady() {
   lastLobbyResetId = shared.lobbyResetId;
   ARUCO_FIELD_SPAN = shared.arucoFieldSpan;
   FOOD_PER_COLONY = shared.foodPerColony;
-
-  // No colony yet: start the local create/place flow. Late joiners also get
-  // this flow while the shared day clock keeps running.
-  if (!colonySpawned && ottos.length === 0 && !placementActive) {
-    if (storedOttos.length) {
-      allocationActive = false;
-      storageOpen = true;
-      storageDismissed = false;
-    } else {
-      if (!allocationActive) resetAllocation();
-      else allocationActive = true;
-      storageOpen = false;
-    }
-  }
 
   // Adopt the active field's current day, clock and pause.
   syncActiveFieldView();
@@ -1722,6 +1753,7 @@ function updateExamine(dt) {
 }
 
 function drawExamineClone() {
+  if (spectateMode) return;
   if (!examineClone) return;
   const c = examineClone;
   const regenPulse =
@@ -1750,6 +1782,7 @@ function drawExamineClone() {
 }
 
 function drawStatsCard() {
+  if (spectateMode) return;
   devHits = [];
   mutationHits = [];
   storeHit = null;
@@ -1880,13 +1913,7 @@ function drawStatsCard() {
     textSize(s * 0.5);
     const fw = textWidth('FOUNDER') + 12;
     const fx = badgeX - fw;
-    noStroke();
-    fill(126, 255, 190, 210);
-    rect(fx, badgeY, fw, badgeH, badgeH / 2);
-    fill(6, 30, 24, 235);
-    textAlign(CENTER, CENTER);
-    textSize(s * 0.5);
-    text('FOUNDER', fx + fw / 2, badgeY + badgeH / 2 + 1);
+    drawFounderPill(fx, badgeY, fw, badgeH, 'FOUNDER', s * 0.5);
     badgeX = fx - 5;
   }
 
@@ -2064,6 +2091,9 @@ function draw() {
   const now = millis() / 1000;
   const dt = constrain(now - lastMillis, 0, 0.1);
   lastMillis = now;
+  voteBannerVisible = false;
+  voteBannerBottom = 0;
+  yesHit = null;
 
   // Shared dev settings can change the world for every phone.
   updateSharedDevState();
@@ -2089,9 +2119,14 @@ function draw() {
     drawPlacementPrompt();
     drawDayIntro();
     drawDayLog();
+    drawHamburgerButton();
     drawCameraEscapeButton();
     drawFullscreenButton();
+    drawOttoPrompt();
+    drawMainMenu();
+    drawFieldPicker();
     drawDevPinOverlay();
+    syncDesktopQrVisibility();
     return;
   }
 
@@ -2113,8 +2148,10 @@ function draw() {
       const camScale = fieldScreenScale(0, 0).avg;
       if (isFinite(camScale) && camScale > 0) lastCameraFieldScale = camScale;
     }
-    if (field.ok && !fieldEntered) enterField();
-
+    if (field.ok && !fieldEntered) {
+      enterField();
+      maybeShowOttoPrompt();
+    }
     if (marker.found) {
       markerLost = 0;
       fieldLock += (1 - fieldLock) * (1 - Math.exp(-dt / 0.12));
@@ -2124,6 +2161,7 @@ function draw() {
     }
   }
 
+  if (field.ok) maybeShowOttoPrompt();
   updateRemote(dt);
   updateExamine(dt);
 
@@ -2159,6 +2197,11 @@ function draw() {
   if (panel.open) drawPanel();
 
   if (
+    playActive &&
+    !mainMenuOpen &&
+    !spectateMode &&
+    !ottoPromptOpen &&
+    !ottoPromptArmed &&
     colonySpawned &&
     ottos.length === 0 &&
     !allocationActive &&
@@ -2180,7 +2223,11 @@ function draw() {
   drawDayIntro();
   drawDayLog();
   drawFullscreenButton();
+  drawOttoPrompt();
+  drawMainMenu();
+  drawFieldPicker();
   drawDevPinOverlay();
+  syncDesktopQrVisibility();
 }
 
 // ---------------------------------------------------------------- detection
@@ -2289,6 +2336,7 @@ function scanForMarker() {
     syncActiveFieldView();
     dayLogDrag = null;
     dayIntroVisible = null;
+    maybeShowOttoPrompt();
   }
   marker.corners = fieldCorners;
   marker.detectedCorners = screenCorners;
@@ -3543,6 +3591,7 @@ function seedFood(store, howMany) {
 }
 
 function castLocalYesForField(fieldId) {
+  if (spectateMode) return;
   if (!shareConnected || !window.shareClientId) return;
   const st = ensureFieldState(fieldId);
   const p = st.pause;
@@ -3585,6 +3634,7 @@ function updateFieldPauses() {
     const autoVoteThisField =
       inactiveField || (autoSkipDay && !p.initial);
     if (
+      !spectateMode &&
       autoVoteThisField &&
       !p.forced &&
       localInField &&
@@ -3914,127 +3964,122 @@ function drawDayIntro() {
 }
 
 function drawPauseOverlay() {
-  // The creation screens already have full layouts; they must not be covered
-  // by the pause card.
-  if (allocationActive || storageOpen || placementActive) {
-    yesHit = null;
-    return;
-  }
-
-  if (fieldIntroActive(activeFieldId)) {
-    yesHit = null;
-    return;
-  }
-
-  if (!paused) {
+  if (
+    spectateMode ||
+    mainMenuOpen ||
+    allocationActive ||
+    storageOpen ||
+    placementActive ||
+    fieldIntroActive(activeFieldId) ||
+    !paused
+  ) {
     yesHit = null;
     return;
   }
 
   const s = constrain(width * 0.031, 10, 16);
+  const activeState = activeFieldState();
+  const lobby = !activeState.started;
+  const log = activeFieldLog();
+  const endedDay =
+    log.snapshot && log.snapshot.day != null
+      ? log.snapshot.day
+      : Math.max(1, dayNumber - 1);
+  const p = activeState.pause || {};
+  const tally = pauseTally(p.votes, activeFieldId);
+  const needed = tally.needed;
+  const have = tally.have;
+  const majority = tally.majority;
+  const resumeAt = p.resumeAt || 0;
+  const remaining = resumeAt ? Math.max(0, resumeAt - Date.now()) : 0;
+  const secs = Math.ceil(remaining / 1000);
+  const revealPending =
+    Date.now() < (fieldBirthRevealUntil[String(activeFieldId)] || 0);
 
-  // Keep the game visible and interactive: a small card in the top-right
-  // corner instead of a full-screen dimming overlay.
-  const cardW = s * 15;
-  const cardH = shareConnected ? s * 6.2 : s * 3.4;
-  const cardX = width - cardW - 14;
-  const cardY = 16 + s * 1.2;
+  const bannerW = Math.min(width - 32, Math.max(s * 18, width * 0.46));
+  const bannerH = Math.max(70, s * 5.2);
+  const bannerX = (width - bannerW) / 2;
+  const bannerY = 16 + s * 4.85;
+  voteBannerVisible = true;
+  voteBannerBottom = bannerY + bannerH;
 
   push();
   noStroke();
-  fill(4, 10, 16, 190);
-  rect(cardX, cardY, cardW, cardH, 10);
-  stroke(140, 230, 255, 90);
-  strokeWeight(1);
+  fill(4, 10, 16, 220);
+  rect(bannerX, bannerY, bannerW, bannerH, 12);
+  stroke(lobby ? color(126, 255, 190, 170) : color(255, 200, 110, 170));
+  strokeWeight(1.2);
   noFill();
-  rect(cardX, cardY, cardW, cardH, 10);
+  rect(bannerX, bannerY, bannerW, bannerH, 12);
   noStroke();
 
   textAlign(LEFT, TOP);
   fill(240, 252, 255, 235);
-  textSize(s * 0.85);
-  const activeState = activeFieldState();
-  const lobby = !activeState.started;
+  textSize(Math.max(11, s * 0.9));
   text(
-    lobby ? 'LOBBY · READY' : `DAY ${dayNumber} · PAUSED`,
-    cardX + 10,
-    cardY + 6
+    lobby
+      ? `FIELD ${activeFieldId} · LOBBY`
+      : `FIELD ${activeFieldId} · DAY ${endedDay} COMPLETE`,
+    bannerX + 12,
+    bannerY + 8
   );
 
-  if (shareConnected) {
-    const p = activeState.pause || {};
-    const tally = pauseTally(p.votes, activeFieldId);
-    const needed = tally.needed;
-    const have = tally.have;
-    const majority = tally.majority;
-    const resumeAt = p.resumeAt || 0;
-    const remaining = resumeAt ? Math.max(0, resumeAt - Date.now()) : 0;
-    const secs = Math.ceil(remaining / 1000);
-    const revealPending =
-      Date.now() < (fieldBirthRevealUntil[String(activeFieldId)] || 0);
+  fill(180, 220, 240, 190);
+  textSize(Math.max(9, s * 0.6));
+  let status;
+  if (needed === 0) status = 'WAITING FOR A COLONY';
+  else if (revealPending) status = 'NEW OTTO · VIEWING FIELD';
+  else if (majority)
+    status = `${lobby ? 'STARTING' : 'RESUMING'} IN ${secs}s · ${have}/${needed}`;
+  else status = `${lobby ? 'READY' : 'WAITING'}: ${have}/${needed}`;
+  text(status, bannerX + 12, bannerY + 8 + s * 1.1);
 
-    fill(180, 220, 240, 190);
-    textSize(s * 0.62);
-    text(
-      needed === 0
-        ? 'WAITING FOR A COLONY'
-        : majority
-        ? revealPending
-          ? `NEW OTTO · VIEWING FIELD`
-          : `${lobby ? 'STARTING' : 'RESUMING'} IN ${secs}s · ${have}/${needed}`
-        : `${lobby ? 'READY' : 'Waiting'}: ${have}/${needed}${
-            revealPending ? ' · NEW OTTO' : ''
-          }`,
-      cardX + 10,
-      cardY + 6 + s * 1.15
-    );
-
-    if (needed === 0) {
-      yesHit = null;
-    } else if (majority) {
-      yesHit = null;
-      const bw = cardW - 20;
-      const bh = s * 0.75;
-      const bx = cardX + 10;
-      const by = cardY + cardH - bh - 8;
-      const frac = constrain(remaining / 10000, 0, 1);
-      noStroke();
-      fill(255, 255, 255, 34);
-      rect(bx, by, bw, bh, bh / 2);
-      fill(126, 255, 190, 210);
-      rect(bx, by, bw * frac, bh, bh / 2);
-    } else {
-      const bw = cardW - 20;
-      const bh = s * 2.2;
-      const bx = cardX + 10;
-      const by = cardY + cardH - bh - 6;
-      yesHit = { x: bx, y: by, w: bw, h: bh };
-
-      noFill();
-      stroke(localReady ? color(126, 255, 190, 170) : color(140, 230, 255, 90));
-      strokeWeight(1);
-      rect(bx, by, bw, bh, bh / 2);
-      noStroke();
-      fill(localReady ? color(126, 255, 190, 230) : color(150, 235, 255, 200));
-      textAlign(CENTER, CENTER);
-      textSize(s * 0.72);
-      const readyLabel = lobby
-        ? localReady
-          ? 'START ✓'
-          : 'START'
-        : localReady
-        ? 'YES ✓'
-        : 'YES';
-      text(readyLabel, bx + bw / 2, by + bh / 2 + 1);
-    }
-  } else {
-    fill(180, 220, 240, 190);
-    textSize(s * 0.62);
-    text('Tap RESUME', cardX + 10, cardY + 6 + s * 1.15);
+  if (needed === 0) {
     yesHit = null;
+  } else if (majority) {
+    yesHit = null;
+    const bw = bannerW - 24;
+    const bh = s * 0.7;
+    const bx = bannerX + 12;
+    const by = bannerY + bannerH - bh - 8;
+    const frac = constrain(remaining / 10000, 0, 1);
+    fill(255, 255, 255, 34);
+    rect(bx, by, bw, bh, bh / 2);
+    fill(lobby ? color(126, 255, 190, 210) : color(255, 200, 110, 210));
+    rect(bx, by, bw * frac, bh, bh / 2);
+  } else {
+    const bw = bannerW - 24;
+    const bh = s * 2.0;
+    const bx = bannerX + 12;
+    const by = bannerY + bannerH - bh - 8;
+    yesHit = { x: bx, y: by, w: bw, h: bh };
+
+    noFill();
+    stroke(localReady ? color(126, 255, 190, 190) : color(126, 255, 190, 120));
+    strokeWeight(1.2);
+    rect(bx, by, bw, bh, bh / 2);
+    noStroke();
+    fill(localReady ? color(126, 255, 190, 240) : color(126, 255, 190, 200));
+    textAlign(CENTER, CENTER);
+    textSize(Math.max(11, s * 0.85));
+    const label = lobby
+      ? localReady
+        ? 'START GAME ✓'
+        : 'START GAME'
+      : localReady
+      ? 'NEXT DAY ✓'
+      : 'NEXT DAY';
+    text(label, bx + bw / 2, by + bh / 2 + 1);
   }
 
   pop();
+}
+
+function syncDesktopQrVisibility() {
+  const qr = document.getElementById('p5phoneDesktopQr');
+  if (!qr) return;
+  const hide = voteBannerVisible || allocationActive || storageOpen;
+  qr.style.display = hide ? 'none' : '';
 }
 
 // --------------------------------------------------------------- day log ui
@@ -4067,6 +4112,7 @@ function drawDayLog() {
   dayLogCloseHit = null;
   dayLogView = null;
   dayLogScrollMax = 0;
+  if (spectateMode) return;
   if (!dayLogVisible()) return;
 
   const log = activeFieldLog();
@@ -4102,19 +4148,22 @@ function drawDayLog() {
   const dividerH = s * 0.9;
   const contentH = entries.length * lineH;
 
-  // Portrait leaves the top-right pause/vote card uncovered. Landscape uses a
-  // tall left-side panel so the log never runs past the bottom edge.
+  // The vote banner sits above the day log. Landscape shifts the log down
+  // below it so the START / NEXT DAY action stays visible while reading.
   let cardH;
   let cardY;
   if (landscape) {
-    cardY = 12;
-    cardH = Math.max(s * 16, height - 24);
+    const top = voteBannerVisible ? voteBannerBottom + 8 : 12;
+    cardY = top;
+    cardH = Math.max(s * 8, height - top - 12);
   } else {
-    const top = 150;
-    const availableH = Math.max(s * 20, height - top - 16);
+    const top = voteBannerVisible
+      ? Math.max(150, voteBannerBottom + 8)
+      : 150;
+    const availableH = Math.max(0, height - top - 16);
     const desiredH =
       pad * 2 + headerH + summaryH + dividerH + contentH + footerH;
-    cardH = Math.min(availableH, Math.max(s * 24, desiredH));
+    cardH = Math.min(availableH, Math.max(s * 12, desiredH));
     cardY = top + Math.max(0, (availableH - cardH) / 2);
   }
 
@@ -4246,6 +4295,8 @@ function drawDayLog() {
 }
 
 function resetAllocation() {
+  ottoPromptOpen = false;
+  ottoPromptArmed = false;
   draftIsFounder = isDraftFounder();
   const appliedProfile = applyFounderProfileToAllocation();
   if (!appliedProfile) {
@@ -4638,14 +4689,341 @@ function setManualFieldId(value) {
   syncActiveFieldView();
   dayLogDrag = null;
   dayIntroVisible = null;
+  maybeShowOttoPrompt();
   return true;
 }
 
 function editManualFieldId() {
-  const current = cameraOff ? activeFieldId : manualFieldId;
-  const entered = window.prompt('Field ID (0-9)', String(current));
-  if (entered == null) return;
-  setManualFieldId(entered);
+  openFieldPicker();
+}
+
+function openFieldPicker(purpose = null) {
+  fieldPickerOpen = true;
+  fieldPickerPurpose = purpose;
+  fieldPickerValue = constrain(
+    cameraOff ? activeFieldId : manualFieldId,
+    0,
+    9
+  );
+  fieldPickerDragging = false;
+  fieldPickerDragStartY = 0;
+  fieldPickerDragStartValue = fieldPickerValue;
+  fieldPickerWheelHit = null;
+  fieldPickerCloseHit = null;
+  fieldPickerConfirmHit = null;
+  fieldPickerCardHit = null;
+  ottoPromptOpen = false;
+  dayLogDrag = null;
+  panel.drag = null;
+  fieldSliderDrag = false;
+  noCamTouchGesture = null;
+}
+
+function closeFieldPicker(apply, value) {
+  const purpose = fieldPickerPurpose;
+  fieldPickerPurpose = null;
+  if (apply) {
+    if (purpose === 'spectate') {
+      spectateMode = true;
+      playActive = false;
+      mainMenuOpen = false;
+      ottoPromptArmed = false;
+    } else if (purpose === 'play') {
+      playActive = true;
+      spectateMode = false;
+      mainMenuOpen = false;
+    }
+    setManualFieldId(value == null ? Math.round(fieldPickerValue) : value);
+  } else if (purpose === 'play' || purpose === 'spectate') {
+    mainMenuOpen = true;
+    playActive = false;
+    spectateMode = false;
+    ottoPromptOpen = false;
+    ottoPromptArmed = false;
+    if (spectateRestoreCameraOff != null) {
+      cameraOff = spectateRestoreCameraOff;
+      spectateRestoreCameraOff = null;
+    }
+  }
+  fieldPickerOpen = false;
+  fieldPickerDragging = false;
+  fieldPickerWheelHit = null;
+  fieldPickerCloseHit = null;
+  fieldPickerConfirmHit = null;
+  fieldPickerCardHit = null;
+}
+
+function livingLocalOtto() {
+  const alive = (o) =>
+    o && !o.dead && (typeof o.hp !== 'number' || o.hp > 0);
+  return (
+    ottos.find(
+      (o) => alive(o) && (o.fieldId | 0) === (activeFieldId | 0)
+    ) ||
+    ottos.find(alive) ||
+    null
+  );
+}
+
+function openMainMenu() {
+  mainMenuOpen = true;
+  settingsOpen = false;
+  infoOpen = false;
+  ottoPromptOpen = false;
+  ottoPromptArmed = false;
+  colonyLost = false;
+  examineClone = null;
+  examineRef = null;
+  examineSnapshot = null;
+  dayLogDrag = null;
+  if (spectateMode) {
+    spectateMode = false;
+    playActive = false;
+    if (spectateRestoreCameraOff != null) {
+      cameraOff = spectateRestoreCameraOff;
+      spectateRestoreCameraOff = null;
+    }
+  }
+}
+
+function maybeShowOttoPrompt() {
+  if (!ottoPromptArmed) return;
+  if (!playActive || mainMenuOpen || spectateMode) return;
+  if (!shareConnected) return;
+  if (allocationActive || storageOpen || placementActive || placementQueued) {
+    return;
+  }
+  if (hasLivingOttoInField(ottos, activeFieldId)) {
+    ottoPromptOpen = false;
+    return;
+  }
+  if (ottoPromptDismissedField === activeFieldId) return;
+  ottoPromptField = activeFieldId;
+  ottoPromptOpen = true;
+}
+
+function dismissOttoPrompt() {
+  ottoPromptArmed = false;
+  ottoPromptDismissedField = activeFieldId;
+  ottoPromptOpen = false;
+}
+
+function startPlayFromMenu() {
+  settingsOpen = false;
+  infoOpen = false;
+  examineClone = null;
+  examineRef = null;
+  examineSnapshot = null;
+  ottoPromptArmed = false;
+  colonyLost = false;
+  const living = livingLocalOtto();
+  if (living) {
+    playActive = true;
+    spectateMode = false;
+    mainMenuOpen = false;
+    ottoPromptOpen = false;
+    setManualFieldId(living.fieldId | 0);
+    if (!cameraOff) {
+      field.ok = false;
+      fieldLock = 0;
+      marker.found = false;
+      startCameraStream();
+    } else {
+      applyNoCamFieldTransform();
+    }
+    maybeShowOttoPrompt();
+    return;
+  }
+
+  playActive = true;
+  spectateMode = false;
+  mainMenuOpen = false;
+  ottoPromptOpen = false;
+  ottoPromptDismissedField = null;
+  ottoPromptArmed = true;
+  if (!cameraOff) {
+    field.ok = false;
+    fieldLock = 0;
+    marker.found = false;
+    startCameraStream();
+  } else {
+    openFieldPicker('play');
+  }
+}
+
+function startSpectateFromMenu() {
+  settingsOpen = false;
+  infoOpen = false;
+  mainMenuOpen = false;
+  playActive = false;
+  spectateMode = true;
+  ottoPromptOpen = false;
+  ottoPromptArmed = false;
+  allocationActive = false;
+  storageOpen = false;
+  placementActive = false;
+  placementQueued = false;
+  queuedPlacement = null;
+  colonyLost = false;
+  panel.open = false;
+  examineClone = null;
+  examineRef = null;
+  examineSnapshot = null;
+  dayLogDrag = null;
+  spectateRestoreCameraOff = cameraOff;
+  if (!cameraOff) {
+    cameraOff = true;
+    marker.found = false;
+    stopCameraStream();
+    fieldLock = 1;
+    fieldEntered = true;
+    applyNoCamFieldTransform();
+  }
+  openFieldPicker('spectate');
+}
+
+function fieldPickerStatus(fieldId) {
+  const st = ensureFieldState(fieldId);
+  if (!st.started) {
+    return { label: 'LOBBY', tone: [150, 205, 230] };
+  }
+  if (playerIdsForField(fieldId).length === 0) {
+    return { label: `EMPTY · DAY ${st.day | 0}`, tone: [140, 160, 175] };
+  }
+  if (st.pause && st.pause.active && st.pause.day === st.day) {
+    return { label: `PAUSED · DAY ${st.day | 0}`, tone: [255, 200, 110] };
+  }
+  return { label: `RUNNING · DAY ${st.day | 0}`, tone: [126, 255, 190] };
+}
+
+function fieldPickerValueAtY(y) {
+  if (!fieldPickerRowH) return fieldPickerValue;
+  return fieldPickerValue + (fieldPickerCenterY - y) / fieldPickerRowH;
+}
+
+function drawFieldPicker() {
+  if (!fieldPickerOpen) return;
+
+  const s = constrain(width * 0.031, 10, 16);
+  const cardW = Math.min(width - 28, Math.max(240, s * 22));
+  const cardH = Math.min(height - 24, Math.max(260, s * 19));
+  const cardX = (width - cardW) / 2;
+  const cardY = (height - cardH) / 2;
+  fieldPickerCardHit = { x: cardX, y: cardY, w: cardW, h: cardH };
+
+  noStroke();
+  fill(4, 10, 16, 210);
+  rect(0, 0, width, height);
+
+  fill(4, 10, 16, 245);
+  rect(cardX, cardY, cardW, cardH, 14);
+  noFill();
+  stroke(126, 255, 190, 130);
+  strokeWeight(1);
+  rect(cardX, cardY, cardW, cardH, 14);
+  noStroke();
+
+  textAlign(CENTER, TOP);
+  fill(240, 252, 255, 235);
+  textSize(s * 0.9);
+  text('SELECT FIELD', cardX + cardW / 2, cardY + 14);
+
+  const selected = constrain(Math.round(fieldPickerValue), 0, 9);
+  const status = fieldPickerStatus(selected);
+  fill(status.tone[0], status.tone[1], status.tone[2], 230);
+  textSize(s * 0.6);
+  text(
+    `FIELD ${selected} · ${status.label}`,
+    cardX + cardW / 2,
+    cardY + 14 + s * 1.25
+  );
+
+  const buttonH = s * 1.9;
+  const buttonY = cardY + cardH - buttonH - 12;
+  const hintY = buttonY - s * 0.9;
+  const wheelX = cardX + 18;
+  const wheelW = cardW - 36;
+  const wheelTop = cardY + 78;
+  const wheelBottom = hintY - s * 1.1;
+  const wheelH = Math.max(80, wheelBottom - wheelTop);
+  const rowH = Math.max(30, Math.min(54, wheelH / 4.2));
+  const centerY = wheelTop + wheelH / 2;
+  fieldPickerRowH = rowH;
+  fieldPickerCenterY = centerY;
+  fieldPickerWheelHit = {
+    x: wheelX,
+    y: wheelTop,
+    w: wheelW,
+    h: wheelH,
+  };
+
+  noStroke();
+  fill(126, 255, 190, 16);
+  rect(wheelX, centerY - rowH / 2, wheelW, rowH, 10);
+  noFill();
+  stroke(126, 255, 190, 90);
+  strokeWeight(1);
+  rect(wheelX, centerY - rowH / 2, wheelW, rowH, 10);
+  noStroke();
+
+  for (let n = 0; n <= 9; n++) {
+    const y = centerY + (n - fieldPickerValue) * rowH;
+    if (y < wheelTop || y > wheelBottom) continue;
+    const dist = Math.abs(n - fieldPickerValue);
+    const a = constrain(1 - dist / 3.2, 0.12, 1);
+    const size = s * lerp(0.78, 1.85, constrain(1 - dist, 0, 1));
+    fill(240, 252, 255, 235 * a);
+    textAlign(CENTER, CENTER);
+    textSize(size);
+    text(String(n), cardX + cardW / 2, y);
+  }
+
+  fill(150, 205, 230, 175);
+  textAlign(CENTER, CENTER);
+  textSize(s * 0.52);
+  text(
+    'SCROLL TO CHOOSE · CONFIRM TO LOCK',
+    cardX + cardW / 2,
+    hintY
+  );
+
+  const buttonW = Math.max(88, (cardW - 36) / 2);
+  const buttonGap = 10;
+  const cancelX = cardX + cardW / 2 - buttonW - buttonGap / 2;
+  const confirmX = cardX + cardW / 2 + buttonGap / 2;
+  fieldPickerCloseHit = {
+    x: cancelX,
+    y: buttonY,
+    w: buttonW,
+    h: buttonH,
+  };
+  fieldPickerConfirmHit = {
+    x: confirmX,
+    y: buttonY,
+    w: buttonW,
+    h: buttonH,
+  };
+
+  noFill();
+  stroke(255, 200, 110, 130);
+  strokeWeight(1);
+  rect(cancelX, buttonY, buttonW, buttonH, buttonH / 2);
+  noStroke();
+  fill(255, 220, 150, 220);
+  textAlign(CENTER, CENTER);
+  textSize(s * 0.58);
+  text('CANCEL', cancelX + buttonW / 2, buttonY + buttonH / 2 + 1);
+
+  noFill();
+  stroke(126, 255, 190, 150);
+  strokeWeight(1);
+  rect(confirmX, buttonY, buttonW, buttonH, buttonH / 2);
+  noStroke();
+  fill(126, 255, 190, 230);
+  textAlign(CENTER, CENTER);
+  textSize(s * 0.58);
+  text('CONFIRM', confirmX + buttonW / 2, buttonY + buttonH / 2 + 1);
+  textAlign(LEFT, TOP);
 }
 
 function startCameraStream() {
@@ -4718,6 +5096,7 @@ function toggleCameraMode() {
     }
     applyNoCamFieldTransform();
   }
+  maybeShowOttoPrompt();
 }
 
 function applyNoCamFieldTransform() {
@@ -4862,6 +5241,7 @@ function storeOtto(o) {
 }
 
 function placeStoredOtto(fx, fy) {
+  ottoPromptArmed = false;
   const o = getStoredOtto(pendingStoredId);
   if (!o) return;
   o.name = cleanOttoName(o.name) || randomOttoName(o.id);
@@ -4913,6 +5293,7 @@ function placeStoredOtto(fx, fy) {
 }
 
 function placeNewOttoAt(fx, fy) {
+  ottoPromptArmed = false;
   if (!pendingStats) return;
   const margin = Math.max(0.8, 1.5 * (pendingStats.size || 1));
   const spot = clampToField(fx, fy, margin);
@@ -5177,43 +5558,13 @@ function drawAllocationScreen() {
   const editW = Math.max(40, s * 3.4);
   const editGap = s * 0.6;
 
-  const cameraLive =
-    !cameraOff &&
-    cam &&
-    cam.ready &&
-    cam.videoElement &&
-    cam.videoElement.readyState >= 2;
-
-  const controls = [];
-  if (!cameraOff && !cameraLive) {
-    controls.push({
-      label: 'START CAMERA',
-      action: 'start',
-      tone: [126, 255, 190],
-    });
-    controls.push({
-      label: 'BOARD VIEW',
-      action: 'toggle',
-      tone: [255, 200, 110],
-    });
-  } else if (cameraOff) {
-    controls.push({
-      label: 'ENABLE AR',
-      action: 'toggle',
-      tone: [126, 255, 190],
-    });
-    controls.push({
+  const controls = [
+    {
       label: 'FIELD ' + activeFieldId,
       action: 'field',
       tone: [140, 230, 255],
-    });
-  } else {
-    controls.push({
-      label: 'CAM OFF',
-      action: 'toggle',
-      tone: [255, 200, 110],
-    });
-  }
+    },
+  ];
 
   textSize(s * 0.56);
   for (const control of controls) {
@@ -5305,7 +5656,7 @@ function drawAllocationScreen() {
 
   // Founder/new tag sits above the preview sprite.
   const tagLabel = draftIsFounder ? 'FOUNDER' : 'NEW OTTO';
-  const tagTone = draftIsFounder ? [126, 255, 190] : [150, 220, 255];
+  const tagTone = [150, 220, 255];
   const tagH = Math.max(18, s * 1.5);
   textSize(s * 0.55);
   const tagW = textWidth(tagLabel) + 14;
@@ -5314,13 +5665,17 @@ function drawAllocationScreen() {
     contentY + 2,
     previewBottom - previewH - tagH - 8
   );
-  noStroke();
-  fill(tagTone[0], tagTone[1], tagTone[2], 210);
-  rect(tagX, tagY, tagW, tagH, tagH / 2);
-  fill(6, 20, 26, 235);
-  textAlign(CENTER, CENTER);
-  textSize(s * 0.55);
-  text(tagLabel, tagX + tagW / 2, tagY + tagH / 2 + 1);
+  if (draftIsFounder) {
+    drawFounderPill(tagX, tagY, tagW, tagH, tagLabel, s * 0.55);
+  } else {
+    noStroke();
+    fill(tagTone[0], tagTone[1], tagTone[2], 210);
+    rect(tagX, tagY, tagW, tagH, tagH / 2);
+    fill(6, 20, 26, 235);
+    textAlign(CENTER, CENTER);
+    textSize(s * 0.55);
+    text(tagLabel, tagX + tagW / 2, tagY + tagH / 2 + 1);
+  }
 
   fill(255, 255, 255, 16);
   ellipse(previewCx, previewBottom, previewH * 1.1, previewH * 0.3);
@@ -5505,9 +5860,26 @@ function placementPreviewHeight(info) {
   return base * Math.max(0.4, info && info.size ? info.size : 1);
 }
 
-function placementOttoHeightAt(sx, sy) {
-  const info = placementPreviewInfo();
-  return placementPreviewHeight(info);
+function placementGroundScaleAt(sx, sy) {
+  let groundScale = Math.max(1, Math.min(width, height) * 0.07);
+  if (field.ok) {
+    const spot = screenToField(sx, sy);
+    if (spot) {
+      groundScale = constrain(fieldScreenScale(spot.x, spot.y).avg, 4, 200);
+    }
+  }
+  return groundScale;
+}
+
+function placementGroundHeightAt(sx, sy, info) {
+  const size = Math.max(0.4, info && info.size ? info.size : 1);
+  return OTTO_UNITS_TALL * size * placementGroundScaleAt(sx, sy);
+}
+
+function placementCurrentHeightAt(sx, sy, info) {
+  const homeH = placementPreviewHeight(info);
+  const dragH = placementGroundHeightAt(sx, sy, info);
+  return lerp(homeH, dragH, placementSizeT);
 }
 
 function resetPlacementDrag() {
@@ -5527,6 +5899,8 @@ function resetPlacementDrag() {
   placementDragGrabDY = 0;
   placementDragPointerX = home.x;
   placementDragPointerY = home.y;
+  placementSizeT = 0;
+  placementSizeTarget = 0;
 }
 
 function placementPreviewInfo() {
@@ -5578,9 +5952,14 @@ function placementDragMetrics() {
     }
   }
 
-  const h = placementPreviewHeight(info);
+  const homeH = placementPreviewHeight(info);
+  const dragH =
+    OTTO_UNITS_TALL *
+    Math.max(0.4, info && info.size ? info.size : 1) *
+    groundScale;
+  const h = lerp(homeH, dragH, placementSizeT);
   const w = h * (OTTO_CROP.w / OTTO_CROP.h);
-  return { info, x, y, w, h, groundScale };
+  return { info, x, y, w, h, groundScale, homeH, dragH };
 }
 
 function placementDragHitRect() {
@@ -5663,18 +6042,31 @@ function startPlacementDrag(sx, sy) {
   placementDragVX = 0;
   placementDragTiltVel = 0;
   placementDragGrabDX = constrain(placementDragX - sx, -20, 20);
-  placementDragGrabDY = placementOttoHeightAt(sx, sy) + placementDragGap();
+  const info = placementPreviewInfo();
+  placementDragGrabDY =
+    placementCurrentHeightAt(sx, sy, info) + placementDragGap();
   placementDragX = sx + placementDragGrabDX;
   placementDragY = sy + placementDragGrabDY;
   placementDragPointerX = sx;
   placementDragPointerY = sy;
+  placementSizeTarget = 1;
 }
 
 function updatePlacementDrag(dt) {
   if (!placementActive) {
     placementDragActive = false;
     placementDragReturning = false;
+    placementSizeT = 0;
+    placementSizeTarget = 0;
     return;
+  }
+
+  if (placementDragActive) placementSizeTarget = 1;
+  else placementSizeTarget = 0;
+  const sizeK = 1 - Math.exp(-dt / 0.12);
+  placementSizeT += (placementSizeTarget - placementSizeT) * sizeK;
+  if (Math.abs(placementSizeT - placementSizeTarget) < 0.002) {
+    placementSizeT = placementSizeTarget;
   }
 
   const home = placementDragHome();
@@ -5686,6 +6078,17 @@ function updatePlacementDrag(dt) {
     placementDragTilt += placementDragTiltVel * dt;
     if (placementDragVX < -12) placementDragFacing = -1;
     else if (placementDragVX > 12) placementDragFacing = 1;
+
+    const info = placementPreviewInfo();
+    placementDragX = placementDragPointerX + placementDragGrabDX;
+    placementDragY =
+      placementDragPointerY +
+      placementCurrentHeightAt(
+        placementDragPointerX,
+        placementDragPointerY,
+        info
+      ) +
+      placementDragGap();
   } else if (placementDragReturning) {
     const k = 1 - Math.exp(-dt / 0.14);
     placementDragX = lerp(placementDragX, home.x, k);
@@ -5772,9 +6175,8 @@ function drawPlacementDragOtto() {
     ctx.restore();
   }
 
-  // Draw the preview at a fixed on-screen size so it stays large and close
-  // in both camera and board modes. The placed Otto still uses the field's
-  // ground scale, so it settles into the world once dropped.
+  // The centre preview is large at rest. When grabbed it shrinks smoothly to
+  // the field scale under the finger; the ground point rises with the size.
   const previewScale =
     m.h / (OTTO_UNITS_TALL * Math.max(0.001, m.info.size) * 1.012);
   drawOttoAt(
@@ -5797,7 +6199,7 @@ function drawPlacementDragOtto() {
 }
 
 function drawPlacementPrompt() {
-  if (!shareConnected || !placementActive) return;
+  if (!shareConnected || !placementActive || spectateMode) return;
 
   const s = constrain(width * 0.031, 10, 16);
   const windowOpen = placementWindowOpen();
@@ -5912,6 +6314,8 @@ function storedAssetFor(o) {
 }
 
 function openStorage() {
+  ottoPromptOpen = false;
+  ottoPromptArmed = false;
   storageOpen = true;
   storageDismissed = false;
   storageSelectedId = null;
@@ -6356,6 +6760,7 @@ function drawLobbyOverlays() {
     drawConnectionScreen();
     return;
   }
+  if (spectateMode) return;
   if (storageOpen) drawStoragePanel();
   else if (allocationActive) drawAllocationScreen();
   else if (placementQueued) drawQueuedPlacementPrompt();
@@ -7598,19 +8003,587 @@ function applyLobbyReset() {
   resetLobbyArmedUntil = 0;
   fieldSliderDrag = false;
 
-  // Reset allocation, placement and examine state in one place.
-  resetAllocation();
-
-  if (storedOttos.length) {
-    allocationActive = false;
-    storageOpen = true;
-    storageDismissed = false;
-    storageSelectedId = storedOttos[0].id;
-    storagePage = 0;
-    storageDiscardArmed = false;
-  }
+  mainMenuOpen = true;
+  settingsOpen = false;
+  infoOpen = false;
+  spectateMode = false;
+  spectateRestoreCameraOff = null;
+  playActive = false;
+  ottoPromptOpen = false;
+  ottoPromptArmed = false;
+  ottoPromptDismissedField = null;
+  allocationActive = false;
+  storageOpen = false;
+  colonyLost = false;
+  placementActive = false;
+  placementQueued = false;
+  queuedPlacement = null;
+  examineClone = null;
+  examineRef = null;
+  examineSnapshot = null;
 
   syncMe();
+}
+
+function hamburgerVisible() {
+  return (
+    !mainMenuOpen &&
+    !settingsOpen &&
+    !infoOpen &&
+    !allocationActive &&
+    !storageOpen &&
+    !placementActive &&
+    !placementQueued &&
+    !ottoPromptOpen &&
+    (spectateMode || !dayLogVisible())
+  );
+}
+
+function drawHamburgerButton() {
+  if (!hamburgerVisible()) {
+    hamburgerHit = null;
+    return;
+  }
+  const s = constrain(width * 0.031, 10, 16);
+  const size = s * 1.7;
+  const x = 18;
+  const y = 16;
+  hamburgerHit = { x, y, w: size, h: size };
+
+  noFill();
+  stroke(140, 230, 255, 100);
+  strokeWeight(1);
+  rect(x, y, size, size, 6);
+  noStroke();
+  fill(190, 235, 255, 225);
+  const pad = size * 0.24;
+  const gap = size * 0.2;
+  const lineH = Math.max(1.6, size * 0.1);
+  rect(x + pad, y + size * 0.28, size - pad * 2, lineH);
+  rect(x + pad, y + size * 0.28 + gap, size - pad * 2, lineH);
+  rect(x + pad, y + size * 0.28 + gap * 2, size - pad * 2, lineH);
+}
+
+function drawMenuButton(hit, label, subtitle, enabled, tone) {
+  const s = constrain(width * 0.031, 10, 16);
+  noFill();
+  stroke(
+    enabled ? color(tone[0], tone[1], tone[2], 150) : color(100, 120, 135, 70)
+  );
+  strokeWeight(1.2);
+  rect(hit.x, hit.y, hit.w, hit.h, 10);
+  noStroke();
+  fill(
+    enabled
+      ? color(tone[0], tone[1], tone[2], 18)
+      : color(80, 100, 115, 12)
+  );
+  rect(hit.x, hit.y, hit.w, hit.h, 10);
+  textAlign(CENTER, CENTER);
+  fill(enabled ? color(240, 252, 255, 235) : color(140, 160, 175, 150));
+  textSize(s * 0.95);
+  text(label, hit.x + hit.w / 2, hit.y + hit.h * 0.38);
+  fill(
+    enabled ? color(tone[0], tone[1], tone[2], 200) : color(120, 140, 155, 120)
+  );
+  textSize(s * 0.55);
+  text(subtitle, hit.x + hit.w / 2, hit.y + hit.h * 0.72);
+}
+
+function drawFounderPill(x, y, w, h, label, textPx) {
+  push();
+  noStroke();
+  fill(255, 196, 44, 235);
+  rect(x, y, w, h, h / 2);
+  fill(255, 241, 170, 155);
+  rect(x + 2, y + 1.5, w - 4, h * 0.42, h * 0.2);
+  noFill();
+  stroke(255, 240, 170, 230);
+  strokeWeight(1);
+  rect(x, y, w, h, h / 2);
+  noStroke();
+  fill(58, 38, 4, 245);
+  textAlign(CENTER, CENTER);
+  textSize(textPx);
+  text(label, x + w / 2, y + h / 2 + 1);
+  pop();
+}
+
+function drawMainMenu() {
+  if (!mainMenuOpen) return;
+  if (settingsOpen) {
+    drawSettingsScreen();
+    return;
+  }
+  if (infoOpen) {
+    drawInfoScreen();
+    return;
+  }
+
+  const s = constrain(width * 0.031, 10, 16);
+  const cardW = Math.min(width - 28, 380);
+  const cardH = Math.min(height - 24, Math.max(320, s * 25));
+  const cardX = (width - cardW) / 2;
+  const cardY = (height - cardH) / 2;
+
+  noStroke();
+  fill(4, 10, 16, 215);
+  rect(0, 0, width, height);
+
+  fill(6, 14, 22, 245);
+  rect(cardX, cardY, cardW, cardH, 18);
+  noFill();
+  stroke(126, 255, 190, 120);
+  strokeWeight(1);
+  rect(cardX, cardY, cardW, cardH, 18);
+  noStroke();
+
+  textAlign(CENTER, TOP);
+  fill(240, 252, 255, 235);
+  textSize(s * 1.6);
+  text('OTTO BOX', cardX + cardW / 2, cardY + 14);
+  fill(150, 205, 230, 190);
+  textSize(s * 0.6);
+  text('SHARED COLONY', cardX + cardW / 2, cardY + 14 + s * 1.9);
+
+  const online = shareConnected
+    ? (Array.isArray(guests) ? guests.length : 0) + 1
+    : 0;
+  const status = shareConnected
+    ? `ROOM ${SHARE_ROOM} · ${online} ONLINE · ${storedOttos.length} STORED`
+    : shareStatus === 'connecting'
+    ? 'JOINING SHARED SPACE…'
+    : 'SHARED SPACE DISCONNECTED';
+  fill(
+    shareConnected
+      ? color(126, 255, 190, 200)
+      : color(255, 205, 120, 200)
+  );
+  textSize(s * 0.55);
+  text(status, cardX + cardW / 2, cardY + 14 + s * 3.0);
+
+  const living = livingLocalOtto();
+  const btnW = cardW - 32;
+  const btnH = s * 2.6;
+  const gap = s * 0.7;
+  const stackH = 4 * btnH + 3 * gap;
+  const buttonsTop = cardY + s * 4.4;
+  const buttonsBottom = cardY + cardH - 14;
+  let y =
+    buttonsTop +
+    Math.max(0, (buttonsBottom - buttonsTop - stackH) / 2);
+
+  menuPlayHit = { x: cardX + 16, y, w: btnW, h: btnH };
+  const playSubtitle = living
+    ? `RESUME FIELD ${living.fieldId | 0}`
+    : storedOttos.length
+    ? 'USE A STORED OR NEW OTTO'
+    : 'START A NEW COLONY';
+  drawMenuButton(
+    menuPlayHit,
+    'PLAY',
+    playSubtitle,
+    shareConnected,
+    [126, 255, 190]
+  );
+  y += btnH + gap;
+
+  menuSpectateHit = { x: cardX + 16, y, w: btnW, h: btnH };
+  menuRetryHit = null;
+  if (shareConnected) {
+    drawMenuButton(
+      menuSpectateHit,
+      'SPECTATE',
+      'WATCH WITHOUT PLAYING',
+      true,
+      [140, 230, 255]
+    );
+  } else {
+    menuSpectateHit = null;
+    menuRetryHit = { x: cardX + 16, y, w: btnW, h: btnH };
+    drawMenuButton(
+      menuRetryHit,
+      'RETRY CONNECTION',
+      shareStatus === 'connecting' ? 'JOINING SHARED SPACE…' : 'TRY AGAIN',
+      shareStatus !== 'connecting',
+      [255, 205, 120]
+    );
+  }
+  y += btnH + gap;
+
+  menuInfoHit = { x: cardX + 16, y, w: btnW, h: btnH };
+  drawMenuButton(
+    menuInfoHit,
+    'INFO',
+    'STATS · MUTATIONS · HOW TO PLAY',
+    true,
+    [255, 205, 120]
+  );
+  y += btnH + gap;
+
+  menuSettingsHit = { x: cardX + 16, y, w: btnW, h: btnH };
+  drawMenuButton(
+    menuSettingsHit,
+    'SETTINGS',
+    'AR · AUTO SKIP · FULLSCREEN · DEV',
+    true,
+    [180, 200, 255]
+  );
+}
+
+function drawSettingsScreen() {
+  const s = constrain(width * 0.031, 10, 16);
+  const cardW = Math.min(width - 28, 380);
+  const cardH = Math.min(height - 24, Math.max(320, s * 23));
+  const cardX = (width - cardW) / 2;
+  const cardY = (height - cardH) / 2;
+
+  noStroke();
+  fill(4, 10, 16, 215);
+  rect(0, 0, width, height);
+  fill(6, 14, 22, 245);
+  rect(cardX, cardY, cardW, cardH, 18);
+  noFill();
+  stroke(126, 255, 190, 120);
+  strokeWeight(1);
+  rect(cardX, cardY, cardW, cardH, 18);
+  noStroke();
+
+  textAlign(LEFT, TOP);
+  fill(240, 252, 255, 235);
+  textSize(s * 1.35);
+  text('SETTINGS', cardX + 18, cardY + 14);
+
+  const backW = Math.max(60, s * 4.6);
+  const backH = s * 1.9;
+  settingsBackHit = {
+    x: cardX + cardW - backW - 14,
+    y: cardY + 12,
+    w: backW,
+    h: backH,
+  };
+  noFill();
+  stroke(140, 230, 255, 110);
+  strokeWeight(1);
+  rect(
+    settingsBackHit.x,
+    settingsBackHit.y,
+    settingsBackHit.w,
+    settingsBackHit.h,
+    backH / 2
+  );
+  noStroke();
+  fill(190, 235, 250, 220);
+  textAlign(CENTER, CENTER);
+  textSize(s * 0.6);
+  text(
+    'BACK',
+    settingsBackHit.x + settingsBackHit.w / 2,
+    settingsBackHit.y + settingsBackHit.h / 2 + 1
+  );
+
+  const rowW = cardW - 32;
+  const rowH = Math.min(
+    s * 3.0,
+    Math.max(s * 2.2, (cardH - s * 4.2) / 4)
+  );
+  const gap = s * 0.5;
+  let y = cardY + s * 3.2;
+
+  const row = (label, value, tone, enabled) => {
+    const hit = { x: cardX + 16, y, w: rowW, h: rowH };
+    noFill();
+    stroke(
+      enabled
+        ? color(tone[0], tone[1], tone[2], 130)
+        : color(100, 120, 135, 70)
+    );
+    strokeWeight(1);
+    rect(hit.x, hit.y, hit.w, hit.h, 9);
+    noStroke();
+    fill(
+      enabled ? color(tone[0], tone[1], tone[2], 16) : color(80, 100, 115, 10)
+    );
+    rect(hit.x, hit.y, hit.w, hit.h, 9);
+    textAlign(LEFT, CENTER);
+    fill(enabled ? color(240, 252, 255, 230) : color(140, 160, 175, 150));
+    textSize(s * 0.8);
+    text(label, hit.x + 12, hit.y + hit.h / 2 + 1);
+    textAlign(RIGHT, CENTER);
+    fill(
+      enabled ? color(tone[0], tone[1], tone[2], 230) : color(120, 140, 155, 130)
+    );
+    textSize(s * 0.72);
+    text(value, hit.x + hit.w - 12, hit.y + hit.h / 2 + 1);
+    y += hit.h + gap;
+    return hit;
+  };
+
+  settingsArHit = row(
+    'AR CAMERA',
+    cameraOff ? 'ENABLE' : 'DISABLE',
+    [126, 255, 190],
+    true
+  );
+  settingsAutoHit = row(
+    'AUTO SKIP',
+    autoSkipDay ? 'ON' : 'OFF',
+    [140, 230, 255],
+    true
+  );
+  settingsFullHit = row(
+    'FULLSCREEN',
+    isPageFullscreen() ? 'EXIT' : 'ENTER',
+    [255, 205, 120],
+    true
+  );
+  settingsDevHit = row(
+    'DEV TOOLS',
+    devMode ? 'ON' : 'OFF',
+    [255, 180, 140],
+    true
+  );
+}
+
+function wrapInfoText(text, size, maxW) {
+  textSize(size);
+  const words = String(text).split(/\s+/);
+  const lines = [];
+  let line = '';
+  for (const word of words) {
+    const test = line ? line + ' ' + word : word;
+    if (!line || textWidth(test) <= maxW) {
+      line = test;
+    } else {
+      lines.push(line);
+      line = word;
+    }
+  }
+  if (line) lines.push(line);
+  return lines;
+}
+
+function drawInfoScreen() {
+  const s = constrain(width * 0.031, 10, 16);
+  const cardW = Math.min(width - 28, 520);
+  const cardH = Math.min(height - 24, 560);
+  const cardX = (width - cardW) / 2;
+  const cardY = (height - cardH) / 2;
+
+  noStroke();
+  fill(4, 10, 16, 215);
+  rect(0, 0, width, height);
+  fill(6, 14, 22, 245);
+  rect(cardX, cardY, cardW, cardH, 18);
+  noFill();
+  stroke(126, 255, 190, 120);
+  strokeWeight(1);
+  rect(cardX, cardY, cardW, cardH, 18);
+  noStroke();
+
+  textAlign(LEFT, TOP);
+  fill(240, 252, 255, 235);
+  textSize(s * 1.35);
+  text('INFO', cardX + 18, cardY + 14);
+
+  const backW = Math.max(60, s * 4.6);
+  const backH = s * 1.9;
+  infoBackHit = {
+    x: cardX + cardW - backW - 14,
+    y: cardY + 12,
+    w: backW,
+    h: backH,
+  };
+  noFill();
+  stroke(140, 230, 255, 110);
+  strokeWeight(1);
+  rect(infoBackHit.x, infoBackHit.y, infoBackHit.w, infoBackHit.h, backH / 2);
+  noStroke();
+  fill(190, 235, 250, 220);
+  textAlign(CENTER, CENTER);
+  textSize(s * 0.6);
+  text(
+    'BACK',
+    infoBackHit.x + infoBackHit.w / 2,
+    infoBackHit.y + infoBackHit.h / 2 + 1
+  );
+
+  const contentX = cardX + 18;
+  const contentY = cardY + 58;
+  const contentW = cardW - 36;
+  const contentH = cardH - 98;
+  infoView = { x: contentX, y: contentY, w: contentW, h: contentH };
+
+  const blocks = [
+    {
+      title: 'HOW TO PLAY',
+      body:
+        'Choose PLAY from the main menu. Pick a field, then use a stored Otto or create a new one. Drag your Otto into the field to place it. When a day ends the field pauses; vote YES to start the next day. The hamburger opens this menu at any time. Your Ottos keep running while the menu is open.',
+    },
+    {
+      title: 'STATS',
+      body:
+        'ATTACK is damage in a fight. SPEED is movement in field units per second. SIZE scales the sprite and makes the Otto more threatening. SIGHT is how far food and rivals are noticed. AGGRESSION below a rival Size x 10 means flee; at or above it means hunt. HP is health, and ENERGY/DAY is the food needed each day. Hungry Ottos starve at day end.',
+    },
+    {
+      title: 'MUTATIONS',
+      body:
+        'Newborns have a 10% chance of FIRE and a 10% chance of REGEN. A child of a parent with a mutation has a 20% chance of inheriting it. FIRE burns for 10% of hit damage per second for 3 ticks; different Fire Ottos add separate stacks. REGEN heals 5% max HP per second and flashes green.',
+    },
+    {
+      title: 'FIELD VIEW',
+      body:
+        'Board View: one-finger drag rotates, two-finger drag pans, pinch zooms. Desktop: drag pans, right-drag rotates, wheel zooms. FIELD switches fields. SPECTATE watches without voting, placing, storing, examining, or using dev tools; your Ottos keep running.',
+    },
+  ];
+
+  const lines = [];
+  for (const block of blocks) {
+    lines.push({
+      text: block.title,
+      size: Math.max(12, s * 0.85),
+      tone: [126, 255, 190],
+      gap: s * 1.0,
+      title: true,
+    });
+    const bodySize = Math.max(11, s * 0.68);
+    for (const lineText of wrapInfoText(block.body, bodySize, contentW)) {
+      lines.push({
+        text: lineText,
+        size: bodySize,
+        tone: [200, 220, 235],
+        gap: s * 0.2,
+        title: false,
+      });
+    }
+  }
+
+  let totalH = 0;
+  for (const line of lines) totalH += line.gap + line.size * 1.35;
+  infoScrollMax = Math.max(0, totalH - contentH);
+  infoScroll = constrain(infoScroll, 0, infoScrollMax);
+
+  const ctx = drawingContext;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(contentX, contentY, contentW, contentH);
+  ctx.clip();
+  let y = contentY - infoScroll;
+  for (const line of lines) {
+    y += line.gap;
+    textAlign(LEFT, TOP);
+    fill(line.tone[0], line.tone[1], line.tone[2], line.title ? 230 : 200);
+    textSize(line.size);
+    text(line.text, contentX, y);
+    y += line.size * 1.35;
+  }
+  ctx.restore();
+
+  if (infoScrollMax > 0) {
+    const trackH = contentH;
+    const thumbH = Math.max(24, trackH * (contentH / totalH));
+    const thumbY =
+      contentY +
+      (trackH - thumbH) * (infoScroll / Math.max(1, infoScrollMax));
+    noStroke();
+    fill(255, 255, 255, 24);
+    rect(cardX + cardW - 12, contentY, 3, trackH, 1.5);
+    fill(126, 255, 190, 150);
+    rect(cardX + cardW - 12, thumbY, 3, thumbH, 1.5);
+  }
+
+  fill(150, 205, 230, 150);
+  textAlign(CENTER, BOTTOM);
+  textSize(s * 0.5);
+  text(
+    infoScrollMax > 0 ? 'DRAG TO SCROLL' : '',
+    cardX + cardW / 2,
+    cardY + cardH - 10
+  );
+}
+
+function drawOttoPrompt() {
+  if (!ottoPromptOpen || mainMenuOpen || spectateMode) return;
+
+  const s = constrain(width * 0.031, 10, 16);
+  const sheetW = Math.min(width - 20, 460);
+  const btnH = s * 2.4;
+  const gap = s * 0.7;
+  const hasStored = storedOttos.length > 0;
+  const contentH =
+    s * 2.2 +
+    s * 1.2 +
+    (hasStored ? btnH + gap : 0) +
+    btnH +
+    s * 3.0;
+  const sheetH = Math.min(height * 0.6, Math.max(s * 8, contentH));
+  const sheetX = (width - sheetW) / 2;
+  const sheetY = height - sheetH - 10;
+
+  noStroke();
+  fill(4, 10, 16, 90);
+  rect(0, 0, width, height);
+  fill(6, 14, 22, 245);
+  rect(sheetX, sheetY, sheetW, sheetH, 16);
+  noFill();
+  stroke(126, 255, 190, 120);
+  strokeWeight(1);
+  rect(sheetX, sheetY, sheetW, sheetH, 16);
+  noStroke();
+
+  textAlign(CENTER, TOP);
+  fill(240, 252, 255, 235);
+  textSize(s * 0.9);
+  text(
+    `FIELD ${activeFieldId} · CHOOSE AN OTTO`,
+    sheetX + sheetW / 2,
+    sheetY + 12
+  );
+
+  const btnW = sheetW - 28;
+  let y = sheetY + s * 2.2;
+
+  ottoPromptStoredHit = null;
+  if (storedOttos.length) {
+    ottoPromptStoredHit = { x: sheetX + 14, y, w: btnW, h: btnH };
+    drawMenuButton(
+      ottoPromptStoredHit,
+      'USE STORED OTTO',
+      `${storedOttos.length} READY TO PLACE`,
+      true,
+      [126, 255, 190]
+    );
+    y += btnH + gap;
+  } else {
+    fill(150, 185, 210, 160);
+    textAlign(CENTER, CENTER);
+    textSize(s * 0.55);
+    text('NO STORED OTTOS', sheetX + sheetW / 2, y + s * 0.5);
+    y += s * 1.2;
+  }
+
+  ottoPromptCreateHit = { x: sheetX + 14, y, w: btnW, h: btnH };
+  drawMenuButton(
+    ottoPromptCreateHit,
+    'CREATE NEW OTTO',
+    'OPEN THE CREATION SCREEN',
+    true,
+    [255, 205, 120]
+  );
+
+  ottoPromptBackHit = {
+    x: sheetX + sheetW / 2 - s * 3.5,
+    y: sheetY + sheetH - s * 2.0,
+    w: s * 7,
+    h: s * 1.6,
+  };
+  drawMenuButton(
+    ottoPromptBackHit,
+    'BACK TO MENU',
+    '',
+    true,
+    [150, 205, 230]
+  );
 }
 
 // ----------------------------------------------------------------------- hud
@@ -7627,12 +8600,14 @@ function drawHud() {
 
   // Title.
   textAlign(LEFT, TOP);
+  drawHamburgerButton();
+  const titleX = hamburgerHit ? hamburgerHit.x + hamburgerHit.w + 8 : 18;
   fill(240, 252, 255, 235);
   textSize(s * 1.15);
-  text('OTTO BOX', 18, 16);
+  text('OTTO BOX', titleX, 16);
   if (logoImg) {
     const logoW = textWidth('OTTO BOX');
-    image(logoImg, 18 + logoW + 8, 15, s * 1.15, s * 1.15);
+    image(logoImg, titleX + logoW + 8, 15, s * 1.15, s * 1.15);
   }
   // Room state.
   let roomText = 'CONNECTING TO SHARED SPACE...';
@@ -7720,120 +8695,46 @@ function drawHud() {
   const chipH = rowH;
   const chipY = rowY;
 
-  // Auto-skip the day-end confirmation for this player.
-  if (!panel.open) {
-    const autoLabel = 'AUTO SKIP';
-    textSize(s * 0.58);
-    const aw = textWidth(autoLabel) + 22;
-    const ax = 18;
-    const ay = chipY;
-    autoHit = { x: ax, y: ay, w: aw, h: chipH };
-
-    noFill();
-    stroke(autoSkipDay ? color(126, 255, 190, 170) : color(140, 230, 255, 85));
-    strokeWeight(1);
-    rect(ax, ay, aw, chipH, chipH / 2);
-    noStroke();
-    fill(autoSkipDay ? color(126, 255, 190, 230) : color(150, 235, 255, 200));
-    textAlign(CENTER, CENTER);
-    text(autoLabel, ax + aw / 2, ay + chipH / 2 + 1);
+  if (spectateMode) {
+    fill(140, 230, 255, 220);
+    textAlign(LEFT, CENTER);
+    textSize(s * 0.62);
+    text('SPECTATING', 18, chipY - s * 0.7);
   }
 
-  // Camera / no-camera view toggle.
-  if (!panel.open) {
-    const camLabel = cameraOff ? 'ENABLE AR' : 'CAM OFF';
-    textSize(s * 0.58);
-    const cw = textWidth(camLabel) + 22;
-    const cx = (autoHit ? autoHit.x + autoHit.w : 18) + 10;
-    const cy = chipY;
-    cameraToggleHit = { x: cx, y: cy, w: cw, h: chipH };
-
-    noFill();
-    stroke(
-      cameraOff ? color(126, 255, 190, 140) : color(255, 200, 110, 170)
-    );
-    strokeWeight(1);
-    rect(cx, cy, cw, chipH, chipH / 2);
-    noStroke();
-    fill(
-      cameraOff ? color(126, 255, 190, 220) : color(255, 220, 150, 225)
-    );
-    textAlign(CENTER, CENTER);
-    text(camLabel, cx + cw / 2, cy + chipH / 2 + 1);
-  }
-
-  // Three explicit simulation-speed buttons. Hidden unless dev mode is on.
-  if (!panel.open && devMode) {
+  const speedRowY = chipY + chipH + 8;
+  if (!spectateMode && !panel.open && devMode) {
     const shownScale =
       shareConnected && typeof shared.timeScale === 'number'
         ? shared.timeScale
         : timeScale;
-    let tx =
-      (cameraToggleHit
-        ? cameraToggleHit.x + cameraToggleHit.w
-        : autoHit
-        ? autoHit.x + autoHit.w
-        : 18) + 10;
+    let tx = 18;
     for (const scale of [1, 5, 10]) {
       const label = `${scale}×`;
       textSize(s * 0.58);
       const tw = Math.max(28, textWidth(label) + 18);
       const active = shownScale === scale;
-      speedHits.push({ x: tx, y: chipY, w: tw, h: chipH, scale });
+      speedHits.push({ x: tx, y: speedRowY, w: tw, h: chipH, scale });
 
       noFill();
       stroke(
         active ? color(255, 200, 110, 180) : color(140, 230, 255, 85)
       );
       strokeWeight(1);
-      rect(tx, chipY, tw, chipH, chipH / 2);
+      rect(tx, speedRowY, tw, chipH, chipH / 2);
       noStroke();
       fill(
         active ? color(255, 200, 110, 235) : color(150, 235, 255, 200)
       );
       textAlign(CENTER, CENTER);
-      text(label, tx + tw / 2, chipY + chipH / 2 + 1);
+      text(label, tx + tw / 2, speedRowY + chipH / 2 + 1);
       tx += tw + 6;
-    }
-  }
-
-  // Dev mode access. Spawn/edit tools remain solo-only.
-  if (!panel.open) {
-    const dy = chipY + chipH + 8;
-    const devLabel = devMode ? 'DEV ON' : 'DEV';
-    textSize(s * 0.58);
-    const dw = textWidth(devLabel) + 22;
-    devHit = { x: 18, y: dy, w: dw, h: chipH };
-
-    noFill();
-    stroke(devMode ? color(255, 200, 110, 170) : color(140, 230, 255, 85));
-    strokeWeight(1);
-    rect(18, dy, dw, chipH, chipH / 2);
-    noStroke();
-    fill(devMode ? color(255, 200, 110, 230) : color(150, 235, 255, 200));
-    textAlign(CENTER, CENTER);
-    text(devLabel, 18 + dw / 2, dy + chipH / 2 + 1);
-
-    if (devMode && !shareConnected) {
-      const spawnLabel = '+ SPAWN ENEMY';
-      textSize(s * 0.58);
-      const sw = textWidth(spawnLabel) + 24;
-      spawnHit = { x: 18 + dw + 10, y: dy, w: sw, h: chipH };
-
-      noFill();
-      stroke(126, 255, 190, 140);
-      strokeWeight(1);
-      rect(spawnHit.x, dy, sw, chipH, chipH / 2);
-      noStroke();
-      fill(126, 255, 190, 220);
-      textAlign(CENTER, CENTER);
-      text(spawnLabel, spawnHit.x + sw / 2, dy + chipH / 2 + 1);
     }
   }
 
   // Dev-only shared settings: food, field size, pause and lobby reset.
   const devRowY = chipY + (chipH + 8) * 2;
-  if (!panel.open && devMode) {
+  if (!spectateMode && !panel.open && devMode) {
     // Daily food per active colony.
     let y = devRowY;
     textAlign(LEFT, CENTER);
@@ -7958,9 +8859,14 @@ function drawHud() {
 
   // Storage button. This opens the reserve; placement rules are handled inside.
   storageHit = null;
-  if (!panel.open && !placementActive && !placementQueued && !storageOpen) {
-    const dy =
-      chipY + (chipH + 8) * 2 + (devMode ? (chipH + 8) * 3 : 0);
+  if (
+    !spectateMode &&
+    !panel.open &&
+    !placementActive &&
+    !placementQueued &&
+    !storageOpen
+  ) {
+    const dy = chipY;
     const count = storedOttos.length;
     const storageLabel = count ? `STORAGE · ${count}` : 'STORAGE';
     textSize(s * 0.58);
@@ -8060,7 +8966,7 @@ function drawCameraEscapeButton() {
 
   const s = constrain(width * 0.031, 10, 16);
   const h = s * 1.9;
-  const y = 16;
+  const y = hamburgerVisible() ? 16 + s * 1.7 + 8 : 16;
   let x = 18;
 
   textSize(s * 0.58);
@@ -8108,7 +9014,7 @@ function drawNoCamControls() {
     placementActive ||
     allocationActive ||
     colonyLost ||
-    dayLogVisible()
+    (!spectateMode && dayLogVisible())
   ) {
     return;
   }
@@ -8445,6 +9351,7 @@ function hitRect(r, x, y) {
 }
 
 function castLocalYes() {
+  if (spectateMode) return;
   if (!shareConnected) return;
   const st = activeFieldState();
   if (!st.pause || !st.pause.active) return;
@@ -8453,9 +9360,158 @@ function castLocalYes() {
   syncActiveFieldView();
 }
 
+function handleMainMenuPress() {
+  if (settingsOpen) {
+    if (hitRect(settingsBackHit, mouseX, mouseY)) {
+      settingsOpen = false;
+      return;
+    }
+    if (hitRect(settingsArHit, mouseX, mouseY)) {
+      toggleCameraMode();
+      return;
+    }
+    if (hitRect(settingsAutoHit, mouseX, mouseY)) {
+      autoSkipDay = !autoSkipDay;
+      syncMe();
+      if (autoSkipDay && paused && !spectateMode) castLocalYes();
+      return;
+    }
+    if (hitRect(settingsFullHit, mouseX, mouseY)) {
+      togglePageFullscreen();
+      return;
+    }
+    if (hitRect(settingsDevHit, mouseX, mouseY)) {
+      if (devMode) setDevMode(false);
+      else openDevPin();
+      return;
+    }
+    return;
+  }
+
+  if (infoOpen) {
+    if (hitRect(infoBackHit, mouseX, mouseY)) {
+      infoOpen = false;
+      infoDrag = null;
+      return;
+    }
+    if (hitRect(infoView, mouseX, mouseY)) {
+      infoDrag = { startY: mouseY, startScroll: infoScroll };
+      return;
+    }
+    return;
+  }
+
+  if (shareConnected) {
+    if (hitRect(menuPlayHit, mouseX, mouseY)) {
+      startPlayFromMenu();
+      return;
+    }
+    if (hitRect(menuSpectateHit, mouseX, mouseY)) {
+      startSpectateFromMenu();
+      return;
+    }
+  }
+  if (hitRect(menuInfoHit, mouseX, mouseY)) {
+    infoOpen = true;
+    infoScroll = 0;
+    infoDrag = null;
+    return;
+  }
+  if (hitRect(menuSettingsHit, mouseX, mouseY)) {
+    settingsOpen = true;
+    return;
+  }
+  if (hitRect(menuRetryHit, mouseX, mouseY)) {
+    if (shareStatus !== 'connecting') shareConnect();
+  }
+}
+
+function handleMainMenuDrag() {
+  if (!infoOpen || !infoDrag) return;
+  infoScroll = constrain(
+    infoDrag.startScroll - (mouseY - infoDrag.startY),
+    0,
+    infoScrollMax
+  );
+}
+
+function handleMainMenuRelease() {
+  infoDrag = null;
+}
+
+function handleMainMenuWheel(event) {
+  if (!infoOpen) return;
+  infoScroll = constrain(infoScroll + event.deltaY, 0, infoScrollMax);
+}
+
+function handleOttoPromptPress() {
+  ottoPromptArmed = false;
+  if (hitRect(ottoPromptStoredHit, mouseX, mouseY)) {
+    ottoPromptOpen = false;
+    openStorage();
+    return;
+  }
+  if (hitRect(ottoPromptCreateHit, mouseX, mouseY)) {
+    ottoPromptOpen = false;
+    resetAllocation();
+    return;
+  }
+  if (hitRect(ottoPromptBackHit, mouseX, mouseY)) {
+    dismissOttoPrompt();
+    playActive = false;
+    mainMenuOpen = true;
+  }
+}
+
 function mousePressed() {
   if (devPinOpen) {
     handleDevPinPress();
+    return false;
+  }
+
+  if (mainMenuOpen) {
+    if (noCamRightMouseDown) return false;
+    handleMainMenuPress();
+    return false;
+  }
+
+  if (fieldPickerOpen) {
+    if (noCamRightMouseDown) return false;
+    if (!fieldPickerCardHit) return false;
+    if (hitRect(fieldPickerCloseHit, mouseX, mouseY)) {
+      closeFieldPicker(false);
+      return false;
+    }
+    if (hitRect(fieldPickerConfirmHit, mouseX, mouseY)) {
+      closeFieldPicker(
+        true,
+        constrain(Math.round(fieldPickerValue), 0, 9)
+      );
+      return false;
+    }
+    if (hitRect(fieldPickerWheelHit, mouseX, mouseY)) {
+      const tapped = fieldPickerValueAtY(mouseY);
+      fieldPickerValue = constrain(Math.round(tapped), 0, 9);
+      fieldPickerDragging = true;
+      fieldPickerDragStartY = mouseY;
+      fieldPickerDragStartValue = fieldPickerValue;
+      return false;
+    }
+    if (!hitRect(fieldPickerCardHit, mouseX, mouseY)) {
+      closeFieldPicker(false);
+    }
+    return false;
+  }
+
+  if (ottoPromptOpen) {
+    if (noCamRightMouseDown) return false;
+    handleOttoPromptPress();
+    return false;
+  }
+
+  if (hitRect(hamburgerHit, mouseX, mouseY)) {
+    if (noCamRightMouseDown) return false;
+    openMainMenu();
     return false;
   }
 
@@ -8699,7 +9755,7 @@ function mousePressed() {
   }
 
   // Clicking an Otto opens the examine copy and stats card.
-  if (field.ok && fieldLock > 0.05) {
+  if (!spectateMode && field.ok && fieldLock > 0.05) {
     for (const o of ottos) {
       if (o.dead) continue;
       if ((o.fieldId | 0) !== activeFieldId) continue;
@@ -8725,6 +9781,24 @@ function mousePressed() {
 }
 
 function mouseDragged() {
+  if (devPinOpen) return false;
+  if (mainMenuOpen) {
+    handleMainMenuDrag();
+    return false;
+  }
+  if (fieldPickerOpen) {
+    if (fieldPickerDragging) {
+      const delta = (fieldPickerDragStartY - mouseY) / fieldPickerRowH;
+      fieldPickerValue = constrain(
+        fieldPickerDragStartValue + delta,
+        0,
+        9
+      );
+    }
+    return false;
+  }
+  if (ottoPromptOpen) return false;
+
   if (dayLogDrag && dayLogVisible()) {
     activeFieldLog().scroll = constrain(
       dayLogDrag.startScroll - (mouseY - dayLogDrag.startY),
@@ -8743,10 +9817,6 @@ function mouseDragged() {
       (dx / dtMs) * 1000,
       0.45
     );
-    placementDragGrabDY =
-      placementOttoHeightAt(mouseX, mouseY) + placementDragGap();
-    placementDragX = mouseX + placementDragGrabDX;
-    placementDragY = mouseY + placementDragGrabDY;
     placementDragPointerX = mouseX;
     placementDragPointerY = mouseY;
     if (
@@ -8778,6 +9848,24 @@ function mouseDragged() {
 }
 
 function mouseReleased() {
+  if (devPinOpen) return false;
+  if (mainMenuOpen) {
+    handleMainMenuRelease();
+    return false;
+  }
+  if (fieldPickerOpen) {
+    if (fieldPickerDragging) {
+      fieldPickerDragging = false;
+      fieldPickerValue = constrain(
+        Math.round(fieldPickerValue),
+        0,
+        9
+      );
+    }
+    return false;
+  }
+  if (ottoPromptOpen) return false;
+
   noCamTouchGesture = null;
   noCamRightMouseDown = false;
   noCamGestureLastX = null;
@@ -8807,6 +9895,21 @@ function mouseReleased() {
 }
 
 function mouseWheel(event) {
+  if (devPinOpen) return false;
+  if (mainMenuOpen) {
+    handleMainMenuWheel(event);
+    return false;
+  }
+  if (fieldPickerOpen) {
+    fieldPickerValue = constrain(
+      fieldPickerValue + (event.deltaY > 0 ? 1 : -1),
+      0,
+      9
+    );
+    return false;
+  }
+  if (ottoPromptOpen) return false;
+
   if (
     dayLogVisible() &&
     dayLogView &&
@@ -8840,15 +9943,45 @@ function mouseWheel(event) {
 }
 
 function keyPressed() {
-  if (!devPinOpen) return;
-  if (key && /^[0-9]$/.test(key)) {
-    addDevPinDigit(key);
-  } else if (keyCode === BACKSPACE) {
-    devPinEntry = devPinEntry.slice(0, -1);
-  } else if (keyCode === ESCAPE) {
-    closeDevPin();
+  if (devPinOpen) {
+    if (key && /^[0-9]$/.test(key)) {
+      addDevPinDigit(key);
+    } else if (keyCode === BACKSPACE) {
+      devPinEntry = devPinEntry.slice(0, -1);
+    } else if (keyCode === ESCAPE) {
+      closeDevPin();
+    }
+    return false;
   }
-  return false;
+
+  if (mainMenuOpen) {
+    if (settingsOpen && keyCode === ESCAPE) {
+      settingsOpen = false;
+    } else if (infoOpen && keyCode === ESCAPE) {
+      infoOpen = false;
+      infoDrag = null;
+    }
+    return false;
+  }
+
+  if (fieldPickerOpen) {
+    if (keyCode === UP_ARROW) {
+      fieldPickerValue = constrain(fieldPickerValue + 1, 0, 9);
+    } else if (keyCode === DOWN_ARROW) {
+      fieldPickerValue = constrain(fieldPickerValue - 1, 0, 9);
+    } else if (keyCode === ENTER) {
+      closeFieldPicker(true);
+    } else if (keyCode === ESCAPE) {
+      closeFieldPicker(false);
+    }
+    return false;
+  }
+
+  if (ottoPromptOpen && keyCode === ESCAPE) {
+    dismissOttoPrompt();
+    return false;
+  }
+  return;
 }
 
 function viewportSize() {
@@ -8877,6 +10010,10 @@ function resetUiHits() {
   fieldSliderDrag = false;
   pauseAllHit = null;
   resetLobbyHit = null;
+  fieldPickerWheelHit = null;
+  fieldPickerCloseHit = null;
+  fieldPickerConfirmHit = null;
+  fieldPickerCardHit = null;
 }
 
 function windowResized() {

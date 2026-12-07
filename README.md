@@ -29,18 +29,18 @@ https://YOUR-USERNAME.github.io/YOUR-REPO-NAME/
 
 ## What is in the sketch
 
-**Otto Box** starts in a camera-free isometric board view. Tap **ENABLE AR** to open the rear camera and look for a centred ArUco marker:
+**Otto Box** opens on a main menu with **PLAY**, **SPECTATE**, **INFO** and **SETTINGS**. The default view is the camera-free isometric board. Enable **SETTINGS → AR CAMERA** to open the rear camera and look for a centred ArUco marker:
 
 - Each scan is downsampled to 480 × 270 and passed to `js-aruco2` using the `ARUCO_MIP_36h12` dictionary. Marker IDs 0–9 are accepted.
 - The marker's four detected corners fix the play area's centre, scale and orientation. The play area is a larger square centred on the marker, spanning **MARKER SPAN** marker widths across (default 10, adjustable in dev mode).
 - The marker's perspective is smoothed and mapped onto the field homography. Food, other Ottos and every movement in the rules are measured in field units, so behaviour stays physical when the phone moves closer or further away.
 - The Otto is drawn from the animated `Otto1.gif` sprite, cropped to the creature and scaled by its **Size** stat.
 - Placing an Otto no longer starts the day by itself. The room enters a **lobby pause**, and only active colonies vote. A simple majority starts a 10-second countdown; a unanimous vote starts immediately. The first day begins with a **LOBBY → DAY 1** transition.
-- Placement is a drag: the screen dims, the Otto appears large in the centre, and you drag it into the field. Dropping inside places it immediately when a pause is open; otherwise it is queued for the next pause. Dropping outside returns it to the centre. Tapping inside the field remains a shortcut.
+- Placement is a drag: the screen dims, the Otto appears large in the centre, and you drag it into the field. Grabbing it shrinks it smoothly to the field scale under your finger. Dropping inside places it immediately when a pause is open; otherwise it is queued for the next pause. Dropping outside returns it to the centre. Tapping inside the field remains a shortcut.
 - Every day change plays a short shared day-transition overlay. Votes are held until the overlay finishes, so every phone sees the new day together.
 - Every quarter second the Otto picks the nearest thing inside its **Sight**: food it can eat, or another player's Otto. It then wanders, eats, flees or hunts. Its position is broadcast to the room, so each phone sees the other players' creatures in the same field.
-- A **JOIN SHARED SPACE** button appears in the HUD. Tapping it connects this phone to the class room (`a1-orbit`) on the p5-phone Share server; the HUD then shows how many phones are online. Playing solo stays available if you never join.
-- The **DEV** button opens the tuning controls: simulation speed, daily food per colony, marker span, pause-all and lobby reset.
+- The game joins the shared room (`a1-orbit`) automatically on the p5-phone Share server. The main menu shows how many phones are online and how many Ottos are stored.
+- **SETTINGS → DEV TOOLS** opens the tuning controls: simulation speed, daily food per colony, marker span, pause-all and lobby reset.
 
 The **centre marker** is a printed `ARUCO_MIP_36h12` marker with an ID from 0–9. Place it in the middle of the play area, point the camera so it is visible, and keep the phone reasonably steady while the field locks on. The marker-oriented square can extend well beyond it; use the dev **MARKER SPAN** slider to set how much the play area bleeds out.
 
@@ -87,12 +87,24 @@ When a day ends, the day transition plays and then a large **DAY N LOG** card ap
 - Short counts for births, starvation, kills, losses, burns and mutations.
 - The full event list, scrollable by dragging inside the card or using the mouse wheel.
 - A scrollbar and **DRAG TO SCROLL** hint appear when there are more events than fit.
-- The card is semi-transparent and stays until **CLOSE** is tapped or the day resumes. It leaves the pause vote visible, so players can vote while reading.
+- The card is semi-transparent and stays until **CLOSE** is tapped or the day resumes. The centered vote banner stays above the log, so players can start the next day while reading.
 - Only the current day is kept; the next day starts a fresh log.
+
+## Main menu and play flow
+
+The game opens on the main menu: **PLAY**, **SPECTATE**, **INFO** and **SETTINGS**.
+
+- **PLAY** resumes the field of your living Otto if you have one. If not, it opens the field wheel and then a bottom sheet to use a stored Otto or create a new one. With AR enabled, PLAY skips the field wheel and the ArUco marker chooses the field.
+- **SPECTATE** opens the field wheel and watches the chosen field. You can switch fields and pan/zoom/rotate the board, but cannot vote, place, store, examine, use dev tools, or read the day log. Your Ottos keep running.
+- The hamburger button in the top-left opens the main menu during play or spectate. The field keeps simulating behind the menu.
+- **INFO** explains stats, mutations, and controls.
+- **SETTINGS** contains AR camera, auto-skip, fullscreen and dev tools.
+- Lobby starts and day-end resumes use a centered top banner with **START GAME** or **NEXT DAY**, the ready tally and a countdown. The old top-right pause card is replaced by this banner.
+- The Otto creation screen only shows the **FIELD** picker; AR is controlled from Settings.
 
 ## Camera and field view
 
-The game starts in the camera-free isometric board view. Tap **ENABLE AR** in the HUD to open the rear camera; **CAM OFF** returns to the board view. Simulation continues in either mode, and an explicit AR opt-in is remembered for the next visit.
+The camera-free isometric board view is the default. Use **SETTINGS → AR CAMERA** to enable the rear camera and request permission; the ArUco marker chooses the field in AR mode.
 
 - **Different ArUco IDs are different fields.** Ottos and food are assigned to a field; only the active field is drawn and interacted with.
 - Every field has its own lobby, day clock, pause vote and daily log. Fields with living Ottos keep running even when another field is being viewed.
@@ -100,8 +112,8 @@ The game starts in the camera-free isometric board view. Tap **ENABLE AR** in th
 - The board view uses the app's dark navy background with a grid, tilted field and upright Ottos. Colony rings follow the tilted ground.
 - The board view adopts the last camera zoom, so placement Ottos and placed Ottos match the camera scale. Desktop: left-drag pans, right-drag rotates, and the mouse wheel zooms.
 - Phone: one-finger drag rotates, two-finger drag pans, and pinching zooms.
-- The **FIELD** button opens a manual field ID input from 0-9, so a field can be viewed without any marker.
-- In the creation screen, the same **FIELD** button chooses which field the new Otto belongs to.
+- The **FIELD** button opens an alarm-style 0–9 wheel. Scroll to the field you want, then press **CONFIRM** to lock it in and close the picker. The picker shows whether the field is in lobby, running, paused, or empty, plus its day number.
+- In the creation screen, the same **FIELD** picker chooses which field the new Otto belongs to.
 - To move an Otto between fields, store it, switch to the destination field, then place it from storage. Storing your last field Otto opens the storage main menu.
 
 ## Tips for a good demo
