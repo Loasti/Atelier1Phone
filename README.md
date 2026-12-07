@@ -88,6 +88,18 @@ When a day ends, the day transition plays and then a large **DAY N LOG** card ap
 - The card is semi-transparent and stays until **CLOSE** is tapped or the day resumes. It leaves the pause vote visible, so players can vote while reading.
 - Only the current day is kept; the next day starts a fresh log.
 
+## Camera and field view
+
+The main HUD **CAM** button stops the camera stream and switches to an isometric board view. Simulation continues, all normal interactions stay available, and the phone remembers the last view mode.
+
+- **Different ArUco IDs are different fields.** Ottos and food are assigned to a field; only the active field is drawn and interacted with.
+- The board view uses the app's dark navy background with a grid, tilted field and upright Ottos. Colony rings follow the tilted ground.
+- Desktop: left-drag pans, right-drag rotates, and the mouse wheel zooms.
+- Phone: one-finger drag rotates, two-finger drag pans, and pinching zooms. The **+ / -** and rotate buttons also work.
+- The **FIELD** button opens a manual field ID input from 0-9, so a field can be viewed without any marker.
+- In the creation screen, the same **FIELD** button chooses which field the new Otto belongs to.
+- To move an Otto between fields, store it, switch to the destination field, then place it from storage.
+
 ## Tips for a good demo
 
 - Print the ArUco marker large enough to stay legible at the camera distance, and keep all four of its edges in view without glare.

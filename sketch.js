@@ -141,6 +141,19 @@ const STAT_ROWS = STAT_KEYS.map((key) => ({ key, ...STAT_DEFS[key] }));
 let cam;
 let scan;
 let arucoDetector = null;
+let cameraOff = false;
+let manualFieldId = 0;
+let activeFieldId = 0;
+let noCamView = { panX: 0, panY: 0, zoom: 1, angle: Math.PI / 4 };
+let noCamTouchGesture = null;
+let noCamRightMouseDown = false;
+let cameraToggleHit = null;
+let cameraStartHit = null;
+let fieldIdHit = null;
+let noCamZoomInHit = null;
+let noCamZoomOutHit = null;
+let noCamRotateLeftHit = null;
+let noCamRotateRightHit = null;
 
 let marker;
 let ottos = [];
@@ -258,6 +271,7 @@ let draftIsFounder = false;
 let founderProfile = null;
 let pendingName = '';
 let pendingFounder = false;
+let pendingFieldId = 0;
 let colorHits = [];
 let teamColorIndex = 0;
 let pendingAssetIndex = 0;
@@ -308,9 +322,26 @@ let storageNextHit = null;
 const STORAGE_KEY = 'otto-stored-v2';
 const LEGACY_STORAGE_KEY = 'otto-stored-v1';
 const FOUNDER_STORAGE_KEY = 'otto-founder-v1';
+const CAMERA_MODE_KEY = 'otto-camera-mode-v1';
+const FIELD_ID_KEY = 'otto-field-id-v1';
+const NO_CAM_TILT = 0.58;
+const NO_CAM_BG = [4, 10, 16];
 
 async function setup() {
   createCanvas(windowWidth, windowHeight);
+  const canvasEl = document.querySelector('canvas');
+  if (canvasEl) {
+    canvasEl.addEventListener('contextmenu', (event) => event.preventDefault());
+    canvasEl.addEventListener('mousedown', (event) => {
+      noCamRightMouseDown = event.button === 2;
+    });
+    canvasEl.addEventListener('mouseleave', () => {
+      noCamRightMouseDown = false;
+    });
+  }
+  window.addEventListener('mouseup', (event) => {
+    if (event.button === 2) noCamRightMouseDown = false;
+  });
   pixelDensity(min(2, displayDensity()));
   frameRate(60);
   lockGestures();
@@ -375,10 +406,10 @@ async function setup() {
   resetTracking();
   loadFounderProfile();
   loadStoredOttos();
+  loadViewPreferences();
   lastMillis = millis() / 1000;
 
-  cam = createPhoneCamera('environment', false, 'cover');
-  enableCameraTap('TAP TO ENTER OTTO BOX');
+  cam = null;
   showDesktopQr({ label: 'Scan to open on your phone' });
   document.addEventListener('fullscreenchange', fullscreenChanged);
   document.addEventListener('webkitfullscreenchange', fullscreenChanged);
@@ -397,6 +428,8 @@ async function setup() {
 function shareReady() {
   // Keep the shared schema stable even if another client created the room.
   if (!shared.food || typeof shared.food !== 'object') shared.food = {};
+  if (typeof shared.foodSeedDay !== 'number') shared.foodSeedDay = 0;
+  ensureFieldFoodSchema();
   if (window.me && !Array.isArray(me.ottos)) me.ottos = [];
   if (!shared.pause || typeof shared.pause !== 'object') {
     shared.pause = { active: false, day: 0, votes: {} };
@@ -404,7 +437,6 @@ function shareReady() {
   remote.clear();
   if (typeof shared.day !== 'number') shared.day = 1;
   if (typeof shared.dayElapsed !== 'number') shared.dayElapsed = 0;
-  if (typeof shared.foodSeedDay !== 'number') shared.foodSeedDay = 0;
   if (typeof shared.timeScale !== 'number') shared.timeScale = 1;
   if (typeof shared.started !== 'boolean') shared.started = false;
   if (shared.dayIntro === undefined) shared.dayIntro = null;
@@ -648,6 +680,7 @@ function updateSharedDayClock(dt) {
         shared.dayElapsed = 0;
         shared.food = {};
         shared.foodSeedDay = 0;
+        shared.foodSeeds = {};
         shared.pause = { active: false, day: 1, votes: {} };
         shared.dayIntro = null;
       }
@@ -731,6 +764,7 @@ function updateSharedDayClock(dt) {
       shared.day = next;
       shared.dayElapsed = 0;
       shared.food = {};
+      shared.foodSeeds = {};
       shared.pause = { active: true, day: next, votes: {} };
       dayNumber = next;
       dayClock = 0;
@@ -844,6 +878,7 @@ function resetTracking() {
   draftIsFounder = false;
   pendingName = '';
   pendingFounder = false;
+  pendingFieldId = 0;
   colorHits = [];
   teamColorIndex = 0;
   pendingAssetIndex = randomAssetIndex();
@@ -1054,6 +1089,7 @@ function createOtto(stats, x, y, maxHp = MAX_HP, assetIndex = null) {
     id: nextOttoId++,
     name: '',
     founder: false,
+    fieldId: 0,
     pos: { x: x || 0, y: y || 0 },
     maxHp,
     hp: maxHp,
@@ -1242,6 +1278,7 @@ function startExamine(target, kind = 'local') {
       id: target.id,
       name: cleanOttoName(target.name),
       founder: ottoIsFounder(target),
+      fieldId: target.fieldId | 0,
       stats: { ...target.stats },
       hp: target.hp,
       maxHp: target.maxHp || MAX_HP,
@@ -1256,6 +1293,7 @@ function startExamine(target, kind = 'local') {
       name: cleanOttoName(target.name),
       founder: target.founder === true,
       client: target.client,
+      fieldId: target.fieldId | 0,
       maxHp: target.maxHp || MAX_HP,
       stats: {
         attack: target.attack,
@@ -1297,6 +1335,7 @@ function startExamine(target, kind = 'local') {
     color,
     name: cleanOttoName(target.name),
     founder: isLocal ? ottoIsFounder(target) : target.founder === true,
+    fieldId: target.fieldId | 0,
     asset:
       isLocal && target.assetIndex != null
         ? ottoAssets[target.assetIndex] || ottoAssetFor(target.id)
@@ -1354,6 +1393,7 @@ function spawnDevEnemy() {
     dev: true,
     name: OTTO_NAME_POOL[n % OTTO_NAME_POOL.length],
     founder: false,
+    fieldId: activeFieldId,
     x: Math.cos(a) * r,
     y: Math.sin(a) * r,
     tx: Math.cos(a) * r,
@@ -1750,46 +1790,56 @@ function draw() {
   // The shared day clock runs even before the camera is live, so a connected
   // room keeps the same time even if one phone is not viewing the field.
   updateSharedDayClock(dt);
+  if (cameraOff) applyNoCamFieldTransform();
   updatePlacementDrag(dt);
 
-  const live =
+  const cameraLive =
+    !cameraOff &&
     window.cameraEnabled &&
     cam &&
     cam.ready &&
     cam.videoElement &&
     cam.videoElement.readyState >= 2;
 
-  if (!live) {
+  if (!cameraLive && !cameraOff) {
     drawWaiting(now);
     drawLobbyOverlays();
     drawPlacementPrompt();
     drawDayIntro();
     drawDayLog();
+    drawCameraEscapeButton();
     drawFullscreenButton();
     drawDevPinOverlay();
     return;
   }
 
-  image(cam);
+  if (cameraOff) {
+    background(NO_CAM_BG[0], NO_CAM_BG[1], NO_CAM_BG[2]);
+    marker.found = false;
+    fieldLock = 1;
+    if (!fieldEntered) fieldEntered = true;
+  } else {
+    image(cam);
 
-  if (++scanTick >= SCAN_EVERY) {
-    scanTick = 0;
-    scanForMarker();
+    if (++scanTick >= SCAN_EVERY) {
+      scanTick = 0;
+      scanForMarker();
+    }
+
+    updateField(dt);
+    if (field.ok && !fieldEntered) enterField();
+
+    if (marker.found) {
+      markerLost = 0;
+      fieldLock += (1 - fieldLock) * (1 - Math.exp(-dt / 0.12));
+    } else {
+      markerLost += dt;
+      if (markerLost > 0.25) fieldLock *= Math.exp(-dt / 0.45);
+    }
   }
 
-  updateField(dt);
   updateRemote(dt);
   updateExamine(dt);
-
-  if (field.ok && !fieldEntered) enterField();
-
-  if (marker.found) {
-    markerLost = 0;
-    fieldLock += (1 - fieldLock) * (1 - Math.exp(-dt / 0.12));
-  } else {
-    markerLost += dt;
-    if (markerLost > 0.25) fieldLock *= Math.exp(-dt / 0.45);
-  }
 
   if (!paused && !dayIntroActive() && (!shareConnected || shared.started)) {
     // Full-simulation speed boost. Substepping keeps movement and collisions
@@ -1808,6 +1858,7 @@ function draw() {
     if (fieldEntered && field.ok) syncMe();
   }
 
+  if (cameraOff) drawNoCamGround();
   drawFood();
   drawFieldBoundary();
   drawQueuedPlacementGhost();
@@ -1819,6 +1870,7 @@ function draw() {
   drawExamineClone();
   drawStatsCard();
   drawHud();
+  drawNoCamControls();
   if (panel.open) drawPanel();
 
   if (
@@ -1943,6 +1995,13 @@ function scanForMarker() {
   }
 
   marker.id = best.id;
+  if (activeFieldId !== best.id) {
+    activeFieldId = best.id;
+    manualFieldId = best.id;
+    field.ok = false;
+    field.corners = null;
+    saveViewPreferences();
+  }
   marker.corners = fieldCorners;
   marker.detectedCorners = screenCorners;
   marker.center = {
@@ -2204,7 +2263,7 @@ function updateBehaviour(dt, sync = true) {
     updateBurns(o, dt);
     if (o.dead) continue;
 
-    const store = currentFood();
+    const store = currentFoodFor(o.fieldId);
     if (store) eatNearby(o, store);
 
     o.think -= dt;
@@ -2315,6 +2374,7 @@ function reproduce(parent) {
   );
   child.name = randomOttoName(child.id);
   child.founder = false;
+  child.fieldId = parent.fieldId | 0;
   child.spawn = 0;
   child.facing = parent.facing;
   child.pop = 1;
@@ -2344,6 +2404,7 @@ function separateOttos(rounds = 6, spacing = OTTO_SPACING) {
       for (let j = i + 1; j < ottos.length; j++) {
         const a = ottos[i];
         const b = ottos[j];
+        if ((a.fieldId | 0) !== (b.fieldId | 0)) continue;
         const dx = b.pos.x - a.pos.x;
         const dy = b.pos.y - a.pos.y;
         const min = spacing * (a.stats.size + b.stats.size);
@@ -2389,6 +2450,7 @@ function chooseIntent(o) {
   const myId = localCombatId(o);
   for (const r of remote.values()) {
     if (r.hp <= 0) continue;
+    if ((r.fieldId | 0) !== (o.fieldId | 0)) continue;
     const d = Math.hypot(r.x - o.pos.x, r.y - o.pos.y);
     if (
       myId &&
@@ -2456,7 +2518,7 @@ function chooseIntent(o) {
   let safeFood = null;
   let safeFoodD = Infinity;
   const threatRecent = o.threatX != null && simClock < o.threatAt + 6;
-  const store = currentFood();
+  const store = currentFoodFor(o.fieldId);
   if (store) {
     for (const id in store) {
       const f = store[id];
@@ -2812,6 +2874,7 @@ function receiveIncomingAttack(o) {
 
   for (const r of remote.values()) {
     if (r.dev || r.hp <= 0 || r.targetId !== myId) continue;
+    if ((r.fieldId | 0) !== (o.fieldId | 0)) continue;
     if (r.mode !== 'hunt' && r.mode !== 'flee') continue;
     const reach = fightStandoff(o.stats.size, r.size) + 0.05;
     const d = Math.hypot(r.x - o.pos.x, r.y - o.pos.y);
@@ -2849,6 +2912,7 @@ function fightIfTouching(o) {
   if (o.dead || o.fightCd > 0) return;
   const foe = o.target && o.target.foe;
   if (!foe || !remote.has(foe.id) || foe.hp <= 0) return;
+  if ((foe.fieldId | 0) !== (o.fieldId | 0)) return;
 
   const standoff = fightStandoff(o.stats.size, foe.size);
   const d = Math.hypot(foe.x - o.pos.x, foe.y - o.pos.y);
@@ -2929,9 +2993,94 @@ function eatNearby(o, store) {
 
 // --------------------------------------------------------------------- food
 
+function ensureFieldFoodSchema() {
+  if (!shared.food || typeof shared.food !== 'object') shared.food = {};
+  if (!shared.foodSeeds || typeof shared.foodSeeds !== 'object') {
+    shared.foodSeeds = {};
+  }
+  if (shared.foodVersion === 2) return;
+
+  const keys = Object.keys(shared.food);
+  const flat = keys.some(
+    (key) => shared.food[key] && typeof shared.food[key].x === 'number'
+  );
+  if (flat) {
+    const oldFood = shared.food;
+    shared.food = { '0': oldFood };
+    shared.foodSeeds = { '0': numberOr(shared.foodSeedDay, 0) };
+  } else if (!keys.length) {
+    shared.food = { '0': {} };
+    shared.foodSeeds = { '0': numberOr(shared.foodSeedDay, 0) };
+  }
+  shared.foodVersion = 2;
+}
+
+function fieldIdsInPlay() {
+  const ids = new Set();
+  for (const o of ottos) {
+    if (o && !o.dead) ids.add(o.fieldId | 0);
+  }
+  for (const r of remote.values()) {
+    if (r && r.hp > 0) ids.add(r.fieldId | 0);
+  }
+  return ids;
+}
+
+function fieldColonyCount(fieldId) {
+  const key = String(fieldId | 0);
+  const clients = new Set();
+  for (const o of ottos) {
+    if (
+      o &&
+      !o.dead &&
+      String(o.fieldId | 0) === key &&
+      window.shareClientId
+    ) {
+      clients.add(window.shareClientId);
+    }
+  }
+  for (const r of remote.values()) {
+    if (r && r.hp > 0 && String(r.fieldId | 0) === key) {
+      clients.add(r.client || r.id);
+    }
+  }
+  return clients.size;
+}
+
+function currentFoodFor(fieldId) {
+  const key = String(fieldId | 0);
+  if (shareConnected) {
+    if (!shared.food || typeof shared.food !== 'object') return null;
+    const nested = shared.food[key];
+    if (nested && typeof nested === 'object') return nested;
+    // Migrate an old flat store on the fly.
+    if (key === '0') {
+      const keys = Object.keys(shared.food);
+      if (
+        keys.some(
+          (k) => shared.food[k] && typeof shared.food[k].x === 'number'
+        )
+      ) {
+        return shared.food;
+      }
+    }
+    return null;
+  }
+
+  if (!localFood || typeof localFood !== 'object') return null;
+  const store = localFood[key];
+  if (store && typeof store === 'object') return store;
+  if (
+    key === '0' &&
+    Object.values(localFood).some((f) => f && typeof f.x === 'number')
+  ) {
+    return localFood;
+  }
+  return null;
+}
+
 function currentFood() {
-  if (shareConnected) return shared.food || null;
-  return localFood;
+  return currentFoodFor(activeFieldId);
 }
 
 function currentFoodPerColony() {
@@ -2954,26 +3103,31 @@ function setFoodPerColony(value) {
   FOOD_PER_COLONY = next;
   if (shareConnected) {
     shared.foodPerColony = next;
-    // Reseed the current day so the new amount is visible immediately.
-    shared.foodSeedDay = -1;
+    // Reseed every field so the new amount is visible immediately.
+    shared.foodSeeds = {};
   }
 }
 
-// Food is reset once per day: 30 fresh pieces in random positions. There is no
-// continuous timer-based topping up anymore.
+// Food is reset once per day per active field. There is no continuous
+// timer-based topping up anymore.
 function updateFood(dt) {
   if (paused || !shareConnected || !shared.started) return;
 
   // Only the day leader seeds, so multiple phones cannot overwrite the
   // room's food layout.
   if (!isDayLeader()) return;
-  if (shared.foodSeedDay === shared.day) return;
-  const colonies = playerIds().length;
-  if (colonies === 0) return;
-  const fresh = {};
-  seedFood(fresh, currentFoodPerColony() * colonies);
-  shared.food = fresh;
-  shared.foodSeedDay = shared.day;
+  ensureFieldFoodSchema();
+
+  const fields = fieldIdsInPlay();
+  for (const fieldId of fields) {
+    const key = String(fieldId | 0);
+    if (shared.foodSeeds[key] === shared.day) continue;
+    const colonies = Math.max(1, fieldColonyCount(fieldId));
+    const fresh = {};
+    seedFood(fresh, currentFoodPerColony() * colonies);
+    shared.food[key] = fresh;
+    shared.foodSeeds[key] = shared.day;
+  }
 }
 
 function seedFood(store, howMany) {
@@ -3001,6 +3155,7 @@ function syncMe() {
       id: o.id,
       name: cleanOttoName(o.name),
       founder: ottoIsFounder(o),
+      fieldId: o.fieldId | 0,
       x: Math.round(o.pos.x * 100) / 100,
       y: Math.round(o.pos.y * 100) / 100,
       size: Math.round(o.stats.size * 100) / 100,
@@ -3053,6 +3208,7 @@ function updateRemote(dt) {
             client: base,
             name: '',
             founder: false,
+            fieldId: 0,
             x: data.x,
             y: data.y,
             tx: data.x,
@@ -3083,6 +3239,7 @@ function updateRemote(dt) {
         r.ty = data.y;
         r.name = cleanOttoName(data.name);
         r.founder = data.founder === true;
+        r.fieldId = constrain(numberOr(data.fieldId, 0) | 0, 0, 9);
         r.size = numberOr(data.size, 1);
         r.attack = numberOr(data.attack, 10);
         r.speed = numberOr(data.speed, 1);
@@ -3225,6 +3382,7 @@ function awardKill(foe) {
 
   for (const o of ottos) {
     if (o.dead || o.hp <= 0) continue;
+    if ((o.fieldId | 0) !== (foe.fieldId | 0)) continue;
 
     const hunting = o.target && o.target.foe && o.target.foe.id === foe.id;
     const d = Math.hypot(o.pos.x - foe.x, o.pos.y - foe.y);
@@ -3656,6 +3814,7 @@ function resetAllocation() {
       : randomOttoName();
   pendingName = draftOttoName;
   pendingFounder = draftIsFounder;
+  pendingFieldId = activeFieldId;
   allocationActive = true;
   allocationHits = [];
   allocationConfirmHit = null;
@@ -3688,6 +3847,7 @@ function storedOttoData(o) {
     id: o.id,
     name: cleanOttoName(o.name),
     founder: ottoIsFounder(o),
+    fieldId: o.fieldId | 0,
     stats: o.stats,
     hp: o.hp,
     maxHp: o.maxHp,
@@ -3728,6 +3888,7 @@ function createStoredOtto(s) {
   o.id = numberOr(s.id, o.id);
   o.name = cleanOttoName(s.name) || randomOttoName(o.id);
   o.founder = s.founder === true || ottoBirthNumber(o) === 1;
+  o.fieldId = constrain(numberOr(s.fieldId, 0) | 0, 0, 9);
   o.hp = constrain(numberOr(s.hp, o.maxHp), 1, o.maxHp);
   o.energy = Math.max(0, numberOr(s.energy, 0));
   o.mutations = normalizeMutations(s.mutations);
@@ -3947,6 +4108,189 @@ function editDraftOttoName() {
   draftOttoName = name;
 }
 
+// -------------------------------------------------------- camera / field view
+
+function loadViewPreferences() {
+  cameraOff = false;
+  manualFieldId = 0;
+  activeFieldId = 0;
+  try {
+    cameraOff = localStorage.getItem(CAMERA_MODE_KEY) === 'off';
+    const saved = parseInt(localStorage.getItem(FIELD_ID_KEY), 10);
+    if (Number.isFinite(saved) && saved >= 0 && saved <= 9) {
+      manualFieldId = saved;
+    }
+  } catch (e) {
+    // Preferences are optional.
+  }
+  activeFieldId = manualFieldId;
+}
+
+function saveViewPreferences() {
+  try {
+    localStorage.setItem(CAMERA_MODE_KEY, cameraOff ? 'off' : 'on');
+    localStorage.setItem(FIELD_ID_KEY, String(manualFieldId));
+  } catch (e) {
+    // Preferences are optional.
+  }
+}
+
+function setManualFieldId(value) {
+  const next = Math.round(Number(value));
+  if (!Number.isFinite(next) || next < 0 || next > 9) return false;
+  manualFieldId = next;
+  if (cameraOff) activeFieldId = next;
+  saveViewPreferences();
+  return true;
+}
+
+function editManualFieldId() {
+  const current = cameraOff ? activeFieldId : manualFieldId;
+  const entered = window.prompt('Field ID (0-9)', String(current));
+  if (entered == null) return;
+  setManualFieldId(entered);
+}
+
+function startCameraStream() {
+  if (typeof createPhoneCamera !== 'function') return;
+  if (cam && cam.videoElement) return;
+  cam = createPhoneCamera('environment', false, 'cover');
+  // p5-phone's camera request needs a gesture; the toggle itself is one.
+  if (typeof window._requestCameraPermission === 'function') {
+    try {
+      const p = window._requestCameraPermission();
+      if (p && typeof p.catch === 'function') p.catch(() => {});
+    } catch (e) {
+      enableCameraTap('TAP TO START THE CAMERA');
+    }
+  } else {
+    enableCameraTap('TAP TO START THE CAMERA');
+  }
+}
+
+function stopCameraStream() {
+  if (cam && typeof cam.remove === 'function') {
+    try {
+      const video = cam.videoElement;
+      const stream = video && video.srcObject;
+      if (stream && typeof stream.getTracks === 'function') {
+        for (const track of stream.getTracks()) track.stop();
+      }
+    } catch (e) {
+      // Ignore track cleanup errors.
+    }
+    try {
+      cam.remove();
+    } catch (e) {
+      // Ignore cleanup errors; the flag still switches to the board view.
+    }
+  }
+  cam = null;
+  window.cameraEnabled = false;
+}
+
+function toggleCameraMode() {
+  if (cameraOff) {
+    cameraOff = false;
+    saveViewPreferences();
+    field.ok = false;
+    fieldLock = 0;
+    marker.found = false;
+    startCameraStream();
+  } else {
+    cameraOff = true;
+    manualFieldId = activeFieldId;
+    saveViewPreferences();
+    stopCameraStream();
+    marker.found = false;
+    fieldLock = 1;
+    fieldEntered = true;
+    applyNoCamFieldTransform();
+  }
+}
+
+function applyNoCamFieldTransform() {
+  const tilt = NO_CAM_TILT;
+  const base =
+    Math.min(width * 0.64, (height * 0.64) / tilt) * noCamView.zoom;
+  const cx = width / 2 + noCamView.panX;
+  const cy = height * 0.53 + noCamView.panY;
+  const cosA = Math.cos(noCamView.angle);
+  const sinA = Math.sin(noCamView.angle);
+  const half = base / 2;
+  const project = (x, y) => {
+    const rx = x * cosA - y * sinA;
+    const ry = x * sinA + y * cosA;
+    return { x: cx + rx, y: cy + ry * tilt };
+  };
+  field.corners = [
+    project(-half, -half),
+    project(half, -half),
+    project(half, half),
+    project(-half, half),
+  ];
+  field.ok = true;
+  updateFieldTransform();
+  fieldLock = 1;
+}
+
+function noCamGesturesAllowed() {
+  return (
+    cameraOff &&
+    !panel.open &&
+    !storageOpen &&
+    !allocationActive &&
+    !placementActive &&
+    !examineClone &&
+    !dayIntroActive()
+  );
+}
+
+function updateNoCamGesture() {
+  const list = Array.isArray(touches) ? touches : [];
+  const dx = mouseX - pmouseX;
+  const dy = mouseY - pmouseY;
+
+  if (list.length >= 2) {
+    const a = list[0];
+    const b = list[1];
+    const cx = (a.x + b.x) / 2;
+    const cy = (a.y + b.y) / 2;
+    const dist = Math.hypot(a.x - b.x, a.y - b.y);
+    if (!noCamTouchGesture || noCamTouchGesture.mode !== 'two') {
+      noCamTouchGesture = { mode: 'two', cx, cy, dist };
+      return;
+    }
+    noCamView.panX += cx - noCamTouchGesture.cx;
+    noCamView.panY += cy - noCamTouchGesture.cy;
+    if (noCamTouchGesture.dist > 8 && dist > 8) {
+      noCamView.zoom = constrain(
+        noCamView.zoom * (dist / noCamTouchGesture.dist),
+        0.35,
+        3
+      );
+    }
+    noCamTouchGesture.cx = cx;
+    noCamTouchGesture.cy = cy;
+    noCamTouchGesture.dist = dist;
+    return;
+  }
+
+  if (list.length === 1) {
+    noCamTouchGesture = { mode: 'one' };
+    noCamView.angle += dx * 0.01;
+    return;
+  }
+
+  noCamTouchGesture = null;
+  if (noCamRightMouseDown) {
+    noCamView.angle += dx * 0.01;
+  } else {
+    noCamView.panX += dx;
+    noCamView.panY += dy;
+  }
+}
+
 
 function getStoredOtto(id) {
   return storedOttos.find((o) => o.id === id) || null;
@@ -3997,6 +4341,7 @@ function placeStoredOtto(fx, fy) {
   if (!o) return;
   o.name = cleanOttoName(o.name) || randomOttoName(o.id);
   o.founder = o.founder === true || ottoBirthNumber(o) === 1;
+  o.fieldId = pendingFieldId | 0;
   pendingStoredId = null;
   const p = clampToField(
     fx,
@@ -4055,6 +4400,7 @@ function placeNewOttoAt(fx, fy) {
   );
   placed.name = cleanOttoName(pendingName) || randomOttoName(placed.id);
   placed.founder = pendingFounder === true || placed.id === 1;
+  placed.fieldId = pendingFieldId | 0;
   placed.spawn = paused || !shared.started ? 1 : 0;
   ottos.push(placed);
   if (placed.founder) saveFounderProfile(placed);
@@ -4078,11 +4424,18 @@ function commitQueuedPlacement() {
   const q = queuedPlacement;
   queuedPlacement = null;
   placementQueued = false;
+  pendingFieldId =
+    q.fieldId == null ? activeFieldId : constrain(q.fieldId | 0, 0, 9);
   if (q.mode === 'stored') {
     pendingStoredId = q.storedId;
     placeStoredOtto(q.x, q.y);
   } else {
     placeNewOttoAt(q.x, q.y);
+  }
+  if (cameraOff) {
+    activeFieldId = pendingFieldId;
+    manualFieldId = pendingFieldId;
+    saveViewPreferences();
   }
 }
 
@@ -4211,6 +4564,9 @@ function drawAllocationScreen() {
   allocationConfirmHit = null;
   allocationRandomizeHit = null;
   founderNameHit = null;
+  fieldIdHit = null;
+  cameraToggleHit = null;
+  cameraStartHit = null;
 
   // Colours worn by living colonies are unavailable. If a colour became
   // occupied while the picker was open, move the selection to a free one.
@@ -4295,9 +4651,18 @@ function drawAllocationScreen() {
 
   const editW = Math.max(40, s * 3.4);
   const editGap = s * 0.6;
+  const camLabel = cameraOff ? 'CAM ON' : 'CAM OFF';
+  const fieldLabel = 'FIELD ' + activeFieldId;
+  textSize(s * 0.56);
+  const camW = textWidth(camLabel) + 18;
+  const fieldW = cameraOff ? textWidth(fieldLabel) + 18 : 0;
+  const pillGap = s * 0.5;
+  const camX = panelX + panelW - pad - camW;
+  const fieldX = camX - (cameraOff ? fieldW + pillGap : 0);
+  const rightLimit = cameraOff ? fieldX : camX;
   const nameMax = Math.max(
     s * 4,
-    panelX + panelW - pad - nameX - editW - editGap
+    rightLimit - pillGap - nameX - editW - editGap
   );
   textSize(nameSize);
   fill(240, 252, 255, 235);
@@ -4316,6 +4681,38 @@ function drawAllocationScreen() {
   textAlign(CENTER, CENTER);
   textSize(Math.max(9, s * 0.56));
   text('EDIT', editX + editW / 2, editY + editH / 2 + 1);
+
+  const cameraControlReady =
+    cameraOff ||
+    (cam &&
+      cam.ready &&
+      cam.videoElement &&
+      cam.videoElement.readyState >= 2);
+  if (cameraControlReady) {
+    noFill();
+    stroke(cameraOff ? color(126, 255, 190, 140) : color(255, 200, 110, 150));
+    strokeWeight(1);
+    rect(camX, editY, camW, editH, editH / 2);
+    noStroke();
+    fill(cameraOff ? color(126, 255, 190, 220) : color(255, 220, 150, 220));
+    textAlign(CENTER, CENTER);
+    textSize(s * 0.56);
+    text(camLabel, camX + camW / 2, editY + editH / 2 + 1);
+    cameraToggleHit = { x: camX, y: editY, w: camW, h: editH };
+  }
+
+  if (cameraOff) {
+    noFill();
+    stroke(140, 230, 255, 140);
+    strokeWeight(1);
+    rect(fieldX, editY, fieldW, editH, editH / 2);
+    noStroke();
+    fill(190, 235, 250, 220);
+    textAlign(CENTER, CENTER);
+    textSize(s * 0.56);
+    text(fieldLabel, fieldX + fieldW / 2, editY + editH / 2 + 1);
+    fieldIdHit = { x: fieldX, y: editY, w: fieldW, h: editH };
+  }
   textAlign(LEFT, TOP);
 
   founderNameHit = {
@@ -4674,6 +5071,7 @@ function attemptPlacementAtScreen(sx, sy) {
         : 1)
   );
   const spot = clampToField(f.x, f.y, margin);
+  const targetField = activeFieldId | 0;
 
   if (!placementWindowOpen()) {
     queuedPlacement = {
@@ -4681,6 +5079,7 @@ function attemptPlacementAtScreen(sx, sy) {
       y: spot.y,
       mode: placementMode,
       storedId: stored ? stored.id : null,
+      fieldId: targetField,
     };
     placementQueued = true;
     placementActive = false;
@@ -4688,6 +5087,7 @@ function attemptPlacementAtScreen(sx, sy) {
     return true;
   }
 
+  pendingFieldId = targetField;
   if (placementMode === 'stored') {
     placeStoredOtto(spot.x, spot.y);
   } else {
@@ -4852,7 +5252,7 @@ function drawPlacementPrompt() {
 
   fill(170, 215, 235, 210);
   textSize(constrain(width * 0.033, 10, 16));
-  const sub = !window.cameraEnabled
+  const sub = !cameraOff && !window.cameraEnabled
     ? 'TAP TO START THE CAMERA'
     : !fieldReady
     ? 'SHOW THE CENTER ARUCO MARKER'
@@ -4893,7 +5293,11 @@ function drawQueuedPlacementPrompt() {
   push();
   noStroke();
   const s = constrain(width * 0.031, 10, 16);
-  const msg = 'PLACEMENT QUEUED · APPEARS AT NEXT PAUSE';
+  const field =
+    queuedPlacement && queuedPlacement.fieldId != null
+      ? queuedPlacement.fieldId | 0
+      : activeFieldId;
+  const msg = `QUEUED IN FIELD ${field} · APPEARS AT NEXT PAUSE`;
   textAlign(CENTER, CENTER);
   textSize(s * 0.8);
   const w = textWidth(msg) + 36;
@@ -5245,6 +5649,7 @@ function drawStorageDetail(
     ['AGGRESSION', o.stats.aggression],
     ['HP', `${Math.max(0, Math.round(o.hp))}/${o.maxHp || MAX_HP}`],
     ['ENERGY', Math.round(o.energy)],
+    ['FIELD', o.fieldId | 0],
   ];
 
   let statsX;
@@ -5335,6 +5740,7 @@ function handleStoragePress() {
       storageSelectedId = selected.id;
       storageDiscardArmed = false;
       pendingStoredId = selected.id;
+      pendingFieldId = activeFieldId;
       allocationActive = false;
       placementActive = true;
       placementQueued = false;
@@ -5411,7 +5817,9 @@ function drawWaiting(now) {
   fill(130, 200, 225, 200);
   textSize(constrain(width * 0.034, 11, 16));
   text(
-    window.cameraEnabled ? 'STARTING CAMERA...' : 'TAP TO START',
+    window.cameraEnabled
+      ? 'STARTING CAMERA...'
+      : 'START CAMERA OR USE BOARD VIEW',
     width / 2,
     titleY + min(width, height) * 0.1
   );
@@ -5864,6 +6272,39 @@ function drawColonyRing(ctx, cx, groundY, w, h, alpha, color, aspect = 1) {
   ctx.restore();
 }
 
+// Isometric board rings follow the field's ground axes instead of using a
+// screen-axis ellipse, so they tilt and rotate with the floor.
+function drawColonyRingGround(ctx, fx, fy, size, alpha, color) {
+  const g = fieldGroundBasis(fx, fy);
+  const det = g.ax.x * g.ay.y - g.ax.y * g.ay.x;
+  if (Math.abs(det) < 1e-6) return;
+
+  const scale = fieldScreenScale(fx, fy).avg;
+  const radius =
+    OTTO_UNITS_TALL *
+    0.36 *
+    (OTTO_CROP.w / OTTO_CROP.h) *
+    Math.max(0.35, size);
+  const strokePx = Math.max(1.5, OTTO_UNITS_TALL * size * scale * 0.028);
+
+  ctx.save();
+  ctx.transform(g.ax.x, g.ax.y, g.ay.x, g.ay.y, g.x, g.y);
+  ctx.fillStyle = rgbColor(color);
+  ctx.strokeStyle = rgbColor(color);
+
+  ctx.globalAlpha = alpha * 0.16;
+  ctx.beginPath();
+  ctx.arc(0, 0, radius, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.globalAlpha = alpha * 0.95;
+  ctx.lineWidth = strokePx / Math.max(0.001, scale);
+  ctx.beginPath();
+  ctx.arc(0, 0, radius, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.restore();
+}
+
 // Rings are drawn in their own pass so every ring sits underneath every Otto,
 // rather than a nearer Otto's ring crossing an overlapping neighbour.
 function drawColonyRings() {
@@ -5874,9 +6315,21 @@ function drawColonyRings() {
   const localColor = colonyColorFor(window.shareClientId);
 
   for (const o of ottos) {
+    if ((o.fieldId | 0) !== activeFieldId) continue;
     const fade = o.dead ? Math.max(0, 1 - o.death / DEATH_LINGER) : 1;
     const alpha = fieldLock * o.spawn * fade;
     if (alpha < 0.01) continue;
+    if (cameraOff) {
+      drawColonyRingGround(
+        ctx,
+        o.pos.x,
+        o.pos.y,
+        o.stats.size,
+        alpha,
+        localColor
+      );
+      continue;
+    }
     const p = fieldToScreen(o.pos.x, o.pos.y);
     const scale = fieldScreenScale(o.pos.x, o.pos.y);
     const h =
@@ -5895,11 +6348,17 @@ function drawColonyRings() {
   }
 
   for (const r of remote.values()) {
+    if ((r.fieldId | 0) !== activeFieldId) continue;
     if (r.lock <= 0.01) continue;
     const fade =
       r.hp <= 0 ? Math.max(0, 1 - (r.deadTime || 0) / DEATH_LINGER) : 1;
     const alpha = r.lock * fade;
     if (alpha < 0.01) continue;
+    const ringColor = r.dev ? r.color : colonyColorFor(r.client);
+    if (cameraOff) {
+      drawColonyRingGround(ctx, r.x, r.y, r.size, alpha, ringColor);
+      continue;
+    }
     const p = fieldToScreen(r.x, r.y);
     const scale = fieldScreenScale(r.x, r.y);
     const h = OTTO_UNITS_TALL * r.size * scale.avg;
@@ -5911,7 +6370,7 @@ function drawColonyRings() {
       w,
       h,
       alpha,
-      r.dev ? r.color : colonyColorFor(r.client),
+      ringColor,
       scale.y / scale.x
     );
   }
@@ -5922,6 +6381,7 @@ function drawLocalOttos() {
   const color = colonyColorFor(window.shareClientId);
   const sceneAlpha = 1 - examineT * 0.75;
   for (const o of ottos) {
+    if ((o.fieldId | 0) !== activeFieldId) continue;
     if (o === examineRef) continue;
     const fade = o.dead ? Math.max(0, 1 - o.death / DEATH_LINGER) : 1;
     const alpha = fieldLock * o.spawn * fade * sceneAlpha;
@@ -5949,6 +6409,7 @@ function drawRemoteOttos() {
   if (!field.ok || !ottoAssets.length) return;
   const sceneAlpha = 1 - examineT * 0.75;
   for (const r of remote.values()) {
+    if ((r.fieldId | 0) !== activeFieldId) continue;
     if (r.lock <= 0.01) continue;
     if (r === examineRef) continue;
     const fade =
@@ -6050,6 +6511,7 @@ function drawBurnIndicators() {
   if (!field.ok || fieldLock < 0.01) return;
 
   for (const o of ottos) {
+    if ((o.fieldId | 0) !== activeFieldId) continue;
     if (o === examineRef || o.dead || !hasBurns(o)) continue;
     const alpha = fieldLock * o.spawn;
     if (alpha < 0.01) continue;
@@ -6067,6 +6529,7 @@ function drawBurnIndicators() {
   }
 
   for (const r of remote.values()) {
+    if ((r.fieldId | 0) !== activeFieldId) continue;
     if (r === examineRef || r.lock <= 0.01) continue;
     if (!r.burning || r.hp <= 0) continue;
     const p = fieldToScreen(r.x, r.y);
@@ -6263,6 +6726,7 @@ function drawQueuedPlacementGhost() {
   if (!placementQueued || !queuedPlacement || !field.ok || fieldLock < 0.01) {
     return;
   }
+  if ((queuedPlacement.fieldId | 0) !== activeFieldId) return;
   const p = fieldToScreen(queuedPlacement.x, queuedPlacement.y);
   const scale = fieldScreenScale(queuedPlacement.x, queuedPlacement.y).avg;
   const pulse = 0.5 + 0.5 * Math.sin(millis() / 240);
@@ -6285,7 +6749,7 @@ function drawQueuedPlacementGhost() {
 
 function drawFood() {
   if (!field.ok) return;
-  const store = currentFood();
+  const store = currentFoodFor(activeFieldId);
   if (!store) return;
 
   const ctx = drawingContext;
@@ -6340,6 +6804,7 @@ function drawFieldDebug() {
   }
 
   for (const o of ottos) {
+    if ((o.fieldId | 0) !== activeFieldId) continue;
     const p = fieldToScreen(o.pos.x, o.pos.y);
     const scale = fieldScreenScale(o.pos.x, o.pos.y);
     const rx = o.stats.sight * scale.x;
@@ -6444,6 +6909,7 @@ function forceLobbyReset() {
   shared.dayElapsed = 0;
   shared.food = {};
   shared.foodSeedDay = 0;
+  shared.foodSeeds = {};
   shared.started = false;
   shared.pause = { active: false, day: 0, votes: {} };
   shared.dayIntro = null;
@@ -6578,6 +7044,8 @@ function drawHud() {
 
   // HUD controls, kept clear of the desktop QR in the top-right corner.
   autoHit = null;
+  cameraToggleHit = null;
+  cameraStartHit = null;
   speedHits = [];
   devHit = null;
   spawnHit = null;
@@ -6612,13 +7080,41 @@ function drawHud() {
     text(autoLabel, ax + aw / 2, ay + chipH / 2 + 1);
   }
 
+  // Camera / no-camera view toggle.
+  if (!panel.open) {
+    const camLabel = cameraOff ? 'CAM ON' : 'CAM OFF';
+    textSize(s * 0.58);
+    const cw = textWidth(camLabel) + 22;
+    const cx = (autoHit ? autoHit.x + autoHit.w : 18) + 10;
+    const cy = chipY;
+    cameraToggleHit = { x: cx, y: cy, w: cw, h: chipH };
+
+    noFill();
+    stroke(
+      cameraOff ? color(126, 255, 190, 140) : color(255, 200, 110, 170)
+    );
+    strokeWeight(1);
+    rect(cx, cy, cw, chipH, chipH / 2);
+    noStroke();
+    fill(
+      cameraOff ? color(126, 255, 190, 220) : color(255, 220, 150, 225)
+    );
+    textAlign(CENTER, CENTER);
+    text(camLabel, cx + cw / 2, cy + chipH / 2 + 1);
+  }
+
   // Three explicit simulation-speed buttons. Hidden unless dev mode is on.
   if (!panel.open && devMode) {
     const shownScale =
       shareConnected && typeof shared.timeScale === 'number'
         ? shared.timeScale
         : timeScale;
-    let tx = (autoHit ? autoHit.x + autoHit.w : 18) + 10;
+    let tx =
+      (cameraToggleHit
+        ? cameraToggleHit.x + cameraToggleHit.w
+        : autoHit
+        ? autoHit.x + autoHit.w
+        : 18) + 10;
     for (const scale of [1, 5, 10]) {
       const label = `${scale}×`;
       textSize(s * 0.58);
@@ -6730,7 +7226,11 @@ function drawHud() {
     textSize(s * 0.55);
     fill(170, 215, 235, 190);
     const markerSuffix =
-      marker.found && marker.id != null ? ` · ID ${marker.id}` : '';
+      marker.found && marker.id != null
+        ? ` · ID ${marker.id}`
+        : cameraOff
+        ? ` · FIELD ${activeFieldId}`
+        : '';
     const fieldLabel = `MARKER SPAN ${ARUCO_FIELD_SPAN}${markerSuffix}`;
     text(fieldLabel, 18, y + chipH / 2);
     textSize(s * 0.55);
@@ -6821,6 +7321,7 @@ function drawHud() {
   // Hint while searching for the marker, unless a placement prompt is already
   // telling the player what to do.
   if (
+    !cameraOff &&
     !found &&
     !placementActive &&
     !placementQueued &&
@@ -6891,6 +7392,150 @@ function handleDevPinPress() {
     return;
   }
 }
+
+function drawCameraEscapeButton() {
+  cameraToggleHit = null;
+  cameraStartHit = null;
+  fieldIdHit = null;
+  if (cameraOff) return;
+
+  const s = constrain(width * 0.031, 10, 16);
+  const h = s * 1.9;
+  const y = 16;
+  let x = 18;
+
+  textSize(s * 0.58);
+  const startLabel = 'START CAMERA';
+  const startW = textWidth(startLabel) + 22;
+  cameraStartHit = { x, y, w: startW, h };
+  noFill();
+  stroke(126, 255, 190, 140);
+  strokeWeight(1);
+  rect(x, y, startW, h, h / 2);
+  noStroke();
+  fill(126, 255, 190, 220);
+  textAlign(CENTER, CENTER);
+  text(startLabel, x + startW / 2, y + h / 2 + 1);
+  x += startW + 8;
+
+  const boardLabel = 'BOARD VIEW';
+  const boardW = textWidth(boardLabel) + 22;
+  cameraToggleHit = { x, y, w: boardW, h };
+  noFill();
+  stroke(255, 200, 110, 170);
+  strokeWeight(1);
+  rect(x, y, boardW, h, h / 2);
+  noStroke();
+  fill(255, 220, 150, 225);
+  textAlign(CENTER, CENTER);
+  text(boardLabel, x + boardW / 2, y + h / 2 + 1);
+
+  fill(150, 205, 230, 190);
+  textAlign(LEFT, CENTER);
+  textSize(s * 0.52);
+  text('START THE AR CAMERA OR USE THE BOARD VIEW', 18, y + h + s * 0.9);
+}
+
+function drawNoCamControls() {
+  fieldIdHit = null;
+  noCamZoomInHit = null;
+  noCamZoomOutHit = null;
+  noCamRotateLeftHit = null;
+  noCamRotateRightHit = null;
+  if (!cameraOff) return;
+  if (
+    panel.open ||
+    storageOpen ||
+    placementActive ||
+    allocationActive ||
+    colonyLost ||
+    dayLogVisible()
+  ) {
+    return;
+  }
+
+  const s = constrain(width * 0.031, 10, 16);
+  const h = s * 1.9;
+  const y = height - h - 16;
+  let x = 18;
+
+  textSize(s * 0.58);
+  const fieldW = textWidth('FIELD ' + activeFieldId) + 18;
+  fieldIdHit = { x, y, w: fieldW, h };
+  drawStoragePill(x, y, fieldW, h, 'FIELD ' + activeFieldId, true, [126, 255, 190]);
+  x += fieldW + 8;
+
+  const buttons = [
+    ['−', 'zoomOut'],
+    ['+', 'zoomIn'],
+    ['↺', 'rotateLeft'],
+    ['↻', 'rotateRight'],
+  ];
+  for (const [label, action] of buttons) {
+    textSize(s * 0.72);
+    const w = Math.max(32, textWidth(label) + 18);
+    const hit = { x, y, w, h };
+    if (action === 'zoomOut') noCamZoomOutHit = hit;
+    else if (action === 'zoomIn') noCamZoomInHit = hit;
+    else if (action === 'rotateLeft') noCamRotateLeftHit = hit;
+    else noCamRotateRightHit = hit;
+    drawStoragePill(x, y, w, h, label, true, [140, 230, 255]);
+    x += w + 6;
+  }
+
+  fill(150, 205, 230, 160);
+  textAlign(LEFT, CENTER);
+  textSize(s * 0.52);
+  const hint = window.isMobile
+    ? '1-FINGER ROTATE · 2-FINGER PAN · PINCH ZOOM'
+    : 'DRAG PAN · RIGHT-DRAG ROTATE · WHEEL ZOOM';
+  text(hint, 18, y - s * 1.1);
+  textAlign(LEFT, TOP);
+}
+
+function drawNoCamGround() {
+  if (!cameraOff || !field.ok || !field.corners || field.corners.length !== 4) {
+    return;
+  }
+  const ctx = drawingContext;
+  const c = field.corners;
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(c[0].x, c[0].y);
+  for (let i = 1; i < 4; i++) ctx.lineTo(c[i].x, c[i].y);
+  ctx.closePath();
+  ctx.fillStyle = 'rgba(8, 22, 28, 0.94)';
+  ctx.fill();
+
+  ctx.strokeStyle = 'rgba(126, 255, 190, 0.10)';
+  ctx.lineWidth = 1;
+  for (let u = -FIELD_HALF + 4; u < FIELD_HALF; u += 4) {
+    const a = fieldToScreen(u, -FIELD_HALF);
+    const b = fieldToScreen(u, FIELD_HALF);
+    ctx.beginPath();
+    ctx.moveTo(a.x, a.y);
+    ctx.lineTo(b.x, b.y);
+    ctx.stroke();
+
+    const c1 = fieldToScreen(-FIELD_HALF, u);
+    const d1 = fieldToScreen(FIELD_HALF, u);
+    ctx.beginPath();
+    ctx.moveTo(c1.x, c1.y);
+    ctx.lineTo(d1.x, d1.y);
+    ctx.stroke();
+  }
+
+  ctx.strokeStyle = 'rgba(126, 255, 190, 0.38)';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(c[0].x, c[0].y);
+  for (let i = 1; i < 4; i++) ctx.lineTo(c[i].x, c[i].y);
+  ctx.closePath();
+  ctx.stroke();
+  ctx.restore();
+}
+
 
 function drawDevPinOverlay() {
   if (!devPinOpen) return;
@@ -7172,6 +7817,10 @@ function mousePressed() {
     return false;
   }
 
+  if (cameraOff && noCamRightMouseDown) {
+    return false;
+  }
+
   if (hitRect(fullscreenHit, mouseX, mouseY)) {
     togglePageFullscreen();
     return false;
@@ -7180,6 +7829,39 @@ function mousePressed() {
   if (hitRect(placementCancelHit, mouseX, mouseY)) {
     cancelQueuedPlacement();
     return false;
+  }
+
+  if (hitRect(cameraStartHit, mouseX, mouseY)) {
+    if (!cameraOff) startCameraStream();
+    return false;
+  }
+
+  if (hitRect(cameraToggleHit, mouseX, mouseY)) {
+    toggleCameraMode();
+    return false;
+  }
+
+  if (cameraOff) {
+    if (hitRect(fieldIdHit, mouseX, mouseY)) {
+      editManualFieldId();
+      return false;
+    }
+    if (hitRect(noCamZoomOutHit, mouseX, mouseY)) {
+      noCamView.zoom = constrain(noCamView.zoom * 0.84, 0.35, 3);
+      return false;
+    }
+    if (hitRect(noCamZoomInHit, mouseX, mouseY)) {
+      noCamView.zoom = constrain(noCamView.zoom * 1.18, 0.35, 3);
+      return false;
+    }
+    if (hitRect(noCamRotateLeftHit, mouseX, mouseY)) {
+      noCamView.angle -= Math.PI / 12;
+      return false;
+    }
+    if (hitRect(noCamRotateRightHit, mouseX, mouseY)) {
+      noCamView.angle += Math.PI / 12;
+      return false;
+    }
   }
 
   if (!shareConnected) {
@@ -7246,6 +7928,7 @@ function mousePressed() {
       pendingMaxHp = maxHpFromAllocation(allocationPoints);
       pendingName = cleanOttoName(draftOttoName) || randomOttoName();
       pendingFounder = draftIsFounder;
+      pendingFieldId = activeFieldId;
       allocationActive = false;
       placementActive = true;
       placementQueued = false;
@@ -7384,6 +8067,7 @@ function mousePressed() {
   if (field.ok && fieldLock > 0.05) {
     for (const o of ottos) {
       if (o.dead) continue;
+      if ((o.fieldId | 0) !== activeFieldId) continue;
       if (ottoHit(o, mouseX, mouseY)) {
         startExamine(o);
         return false;
@@ -7393,6 +8077,7 @@ function mousePressed() {
     if (devMode && !shareConnected) {
       for (const r of remote.values()) {
         if (!r.dev || r.hp <= 0) continue;
+        if ((r.fieldId | 0) !== activeFieldId) continue;
         if (devOttoHit(r, mouseX, mouseY)) {
           startExamine(r, 'dev');
           return false;
@@ -7448,10 +8133,18 @@ function mouseDragged() {
     return false;
   }
   if (panel.open && panel.drag) setStatFromX(panel.drag, mouseX);
+
+  if (noCamGesturesAllowed()) {
+    updateNoCamGesture();
+  } else {
+    noCamTouchGesture = null;
+  }
   return false;
 }
 
 function mouseReleased() {
+  noCamTouchGesture = null;
+  noCamRightMouseDown = false;
   if (dayLogDrag) {
     dayLogDrag = null;
     return false;
@@ -7484,6 +8177,22 @@ function mouseWheel(event) {
     dayLogScrollMax > 0
   ) {
     dayLogScroll = constrain(dayLogScroll + event.deltaY, 0, dayLogScrollMax);
+    return false;
+  }
+
+  if (
+    cameraOff &&
+    !panel.open &&
+    !storageOpen &&
+    !allocationActive &&
+    !placementActive &&
+    !dayLogVisible()
+  ) {
+    noCamView.zoom = constrain(
+      noCamView.zoom * (1 - event.deltaY * 0.0015),
+      0.35,
+      3
+    );
     return false;
   }
   return true;
