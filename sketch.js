@@ -31,7 +31,7 @@ const FIELD_HALF = FIELD_UNITS_ACROSS / 2;
 const OTTO_UNITS_TALL = 3.2;
 const OTTO_SPACING = 1.5; // minimum centre distance per unit of combined Size
 const OTTO_COLLISION_SPACING = 0.9; // gentler per-frame spacing so food can be shared
-const EAT_RADIUS = 1.3;
+const EAT_RADIUS = 1.3; // field units per point of Size
 const CONTACT_RADIUS = 1.9;
 const FIGHT_STANDOFF = 0.85; // fraction of combined sprite half-widths
 const FLEE_RANGE = 12;
@@ -245,7 +245,7 @@ let voteBannerBottom = 0;
 let autoHit = null;
 let autoSkipDay = false;
 let speedHits = [];
-let timeScale = 1; // 1×, 5× or 10× for testing
+let timeScale = 1; // 1×, 2×, 5× or 10× for testing
 let foodMinusHit = null;
 let foodPlusHit = null;
 let fieldSliderHit = null;
@@ -417,6 +417,12 @@ let storageDiscardArmed = false;
 let pendingStoredId = null;
 let storageHit = null;
 let storeHit = null;
+let deleteOttoHit = null;
+let deleteConfirmOpen = false;
+let deleteConfirmName = '';
+let deleteConfirmYesHit = null;
+let deleteConfirmNoHit = null;
+let deleteConfirmCardHit = null;
 let storageHits = [];
 let storageCloseHit = null;
 let storageNewHit = null;
@@ -1036,7 +1042,12 @@ function updateSharedDayClock(dt) {
   }
 
   // Normalize old shared rooms that still carry unsupported speeds.
-  if (shared.timeScale !== 1 && shared.timeScale !== 5 && shared.timeScale !== 10) {
+  if (
+    shared.timeScale !== 1 &&
+    shared.timeScale !== 2 &&
+    shared.timeScale !== 5 &&
+    shared.timeScale !== 10
+  ) {
     shared.timeScale = 1;
   }
   const scale = shared.timeScale;
@@ -1380,6 +1391,10 @@ function energyRequirementFor(size) {
   return Math.max(5, Math.round(ENERGY_PER_SIZE * size));
 }
 
+function eatRadiusFor(size) {
+  return EAT_RADIUS * Math.max(0.4, numberOr(size, 1));
+}
+
 function createOtto(stats, x, y, maxHp = MAX_HP, assetIndex = null) {
   const st = stats || defaultStats();
   return {
@@ -1585,6 +1600,7 @@ function devOttoHit(r, x, y) {
 }
 
 function startExamine(target, kind = 'local') {
+  deleteConfirmOpen = false;
   examineKind = kind;
   examineRef = target;
   const isLocal = kind === 'local';
@@ -1780,6 +1796,60 @@ function dismissExamine() {
   examineLeaving = true;
 }
 
+function openDeleteConfirm() {
+  if (!examineRef) return;
+  deleteConfirmOpen = true;
+  deleteConfirmName =
+    (examineSnapshot && cleanOttoName(examineSnapshot.name)) ||
+    cleanOttoName(examineRef.name) ||
+    'this Otto';
+  deleteConfirmYesHit = null;
+  deleteConfirmNoHit = null;
+  deleteConfirmCardHit = null;
+  dayLogDrag = null;
+  panel.drag = null;
+}
+
+function closeDeleteConfirm() {
+  deleteConfirmOpen = false;
+  deleteConfirmYesHit = null;
+  deleteConfirmNoHit = null;
+  deleteConfirmCardHit = null;
+}
+
+function deleteExaminedOtto() {
+  const ref = examineRef;
+  if (ref) {
+    if (examineKind === 'dev') {
+      remote.delete(ref.id);
+    } else {
+      const index = ottos.indexOf(ref);
+      if (index >= 0) ottos.splice(index, 1);
+      syncMe();
+    }
+  }
+  deleteConfirmOpen = false;
+  examineClone = null;
+  examineRef = null;
+  examineSnapshot = null;
+  examineT = 0;
+  examineLeaving = false;
+}
+
+function handleDeleteConfirmPress() {
+  if (hitRect(deleteConfirmYesHit, mouseX, mouseY)) {
+    deleteExaminedOtto();
+    return;
+  }
+  if (hitRect(deleteConfirmNoHit, mouseX, mouseY)) {
+    closeDeleteConfirm();
+    return;
+  }
+  if (!hitRect(deleteConfirmCardHit, mouseX, mouseY)) {
+    closeDeleteConfirm();
+  }
+}
+
 function updateExamine(dt) {
   if (!examineClone) return;
 
@@ -1835,6 +1905,7 @@ function drawStatsCard() {
   devHits = [];
   mutationHits = [];
   storeHit = null;
+  deleteOttoHit = null;
   nameEditHit = null;
   if (!examineClone || examineT < 0.15) return;
   const ref = examineRef;
@@ -1862,6 +1933,8 @@ function drawStatsCard() {
   const editable = devMode && !shareConnected;
   const canStore =
     shareConnected && paused && isLocal && refUsable && !ref.dead;
+  const canDelete =
+    !!ref && (isLocal || examineKind === 'dev');
 
   const s = constrain(width * 0.031, 10, 16);
   const cardW = isLocal || editable ? s * 18 : s * 16;
@@ -1964,6 +2037,23 @@ function drawStatsCard() {
     const fx = badgeX - fw;
     drawFounderPill(fx, badgeY, fw, badgeH, 'FOUNDER', s * 0.5);
     badgeX = fx - 5;
+  }
+
+  if (canDelete) {
+    textSize(s * 0.5);
+    const dw = textWidth('DELETE') + 12;
+    const dx = badgeX - dw;
+    deleteOttoHit = { x: dx, y: badgeY, w: dw, h: badgeH };
+    noFill();
+    stroke(255, 130, 120, 155);
+    strokeWeight(1);
+    rect(dx, badgeY, dw, badgeH, badgeH / 2);
+    noStroke();
+    fill(255, 145, 130, 230);
+    textAlign(CENTER, CENTER);
+    textSize(s * 0.5);
+    text('DELETE', dx + dw / 2, badgeY + badgeH / 2 + 1);
+    badgeX = dx - 5;
   }
 
   let editX = null;
@@ -2136,6 +2226,84 @@ function drawStatsCard() {
   pop();
 }
 
+function drawDeleteConfirm() {
+  deleteConfirmYesHit = null;
+  deleteConfirmNoHit = null;
+  deleteConfirmCardHit = null;
+  if (!deleteConfirmOpen) return;
+
+  const s = constrain(width * 0.031, 10, 16);
+  const cardW = Math.min(width - 28, 400);
+  const cardH = Math.min(height - 24, 220);
+  const cardX = (width - cardW) / 2;
+  const cardY = (height - cardH) / 2;
+
+  push();
+  noStroke();
+  fill(4, 10, 16, 215);
+  rect(0, 0, width, height);
+  fill(8, 14, 20, 248);
+  rect(cardX, cardY, cardW, cardH, 14);
+  noFill();
+  stroke(255, 130, 120, 170);
+  strokeWeight(1.2);
+  rect(cardX, cardY, cardW, cardH, 14);
+  noStroke();
+
+  textAlign(LEFT, TOP);
+  fill(255, 195, 185, 240);
+  textSize(Math.max(14, s * 1.0));
+  text(
+    fitLogText(`DELETE ${deleteConfirmName.toUpperCase()}?`, cardW - 32),
+    cardX + 16,
+    cardY + 16
+  );
+
+  fill(220, 235, 245, 215);
+  textSize(Math.max(10, s * 0.68));
+  const lines = wrapInfoText(
+    'Deleting this Otto is permanent and cannot be undone.',
+    Math.max(10, s * 0.68),
+    cardW - 32
+  );
+  let y = cardY + 16 + s * 1.7;
+  for (const line of lines) {
+    text(line, cardX + 16, y);
+    y += s * 0.95;
+  }
+
+  const btnH = Math.max(34, s * 2.2);
+  const gap = s * 0.7;
+  const btnW = (cardW - 32 - gap) / 2;
+  const btnY = cardY + cardH - btnH - 16;
+
+  deleteConfirmNoHit = { x: cardX + 16, y: btnY, w: btnW, h: btnH };
+  noFill();
+  stroke(140, 230, 255, 120);
+  strokeWeight(1);
+  rect(cardX + 16, btnY, btnW, btnH, btnH / 2);
+  noStroke();
+  fill(190, 235, 250, 225);
+  textAlign(CENTER, CENTER);
+  textSize(s * 0.68);
+  text('CANCEL', cardX + 16 + btnW / 2, btnY + btnH / 2 + 1);
+
+  const yesX = cardX + 16 + btnW + gap;
+  deleteConfirmYesHit = { x: yesX, y: btnY, w: btnW, h: btnH };
+  noFill();
+  stroke(255, 120, 110, 200);
+  strokeWeight(1.2);
+  rect(yesX, btnY, btnW, btnH, btnH / 2);
+  noStroke();
+  fill(255, 125, 110, 235);
+  textAlign(CENTER, CENTER);
+  text('DELETE', yesX + btnW / 2, btnY + btnH / 2 + 1);
+
+  deleteConfirmCardHit = { x: cardX, y: cardY, w: cardW, h: cardH };
+  pop();
+}
+
+
 function draw() {
   const now = millis() / 1000;
   const dt = constrain(now - lastMillis, 0, 0.1);
@@ -2176,6 +2344,7 @@ function draw() {
     drawFieldPicker();
     drawDevPinOverlay();
     drawNameEditor();
+    drawDeleteConfirm();
     return;
   }
 
@@ -2278,6 +2447,7 @@ function draw() {
   drawFieldPicker();
   drawDevPinOverlay();
   drawNameEditor();
+  drawDeleteConfirm();
 }
 
 // ---------------------------------------------------------------- detection
@@ -3501,19 +3671,30 @@ function healOtto(o, fraction = HEAL_FRACTION) {
 function eatNearby(o, store) {
   const maxEnergy = energyRequirementFor(o.stats.size) * ENERGY_STORE_MULT;
   const maxHp = o.maxHp || MAX_HP;
-  // A full Otto still eats if it is damaged and the food can heal it.
-  if (o.energy >= maxEnergy && o.hp >= maxHp) return;
+  const energyFull = o.energy >= maxEnergy - 0.001;
+  const healthFull = o.hp >= maxHp - 0.001;
 
+  // A full, healthy Otto ignores food completely. A full Otto may still eat
+  // when it is damaged and the food can heal it.
+  if (energyFull && healthFull) return;
+
+  const radius = eatRadiusFor(o.stats.size);
   for (const id in store) {
     const f = store[id];
     if (!f || typeof f.x !== 'number') continue;
-    if (Math.hypot(f.x - o.pos.x, f.y - o.pos.y) > EAT_RADIUS) continue;
+    if (Math.hypot(f.x - o.pos.x, f.y - o.pos.y) > radius) continue;
 
-    o.energy = Math.min(
-      maxEnergy,
-      o.energy + (Number(f.amount) || FOOD_AMOUNT)
-    );
-    healOtto(o);
+    const needsEnergy = !energyFull;
+    const needsHeal = !healthFull;
+    if (!needsEnergy && !needsHeal) return;
+
+    if (needsEnergy) {
+      o.energy = Math.min(
+        maxEnergy,
+        o.energy + (Number(f.amount) || FOOD_AMOUNT)
+      );
+    }
+    if (needsHeal) healOtto(o);
     delete store[id];
     o.pop = 1;
     return;
@@ -8486,7 +8667,7 @@ function drawFieldDebug() {
 // ------------------------------------------------------------- dev controls
 
 function setTimeScale(scale) {
-  const next = scale === 10 ? 10 : scale === 5 ? 5 : 1;
+  const next = scale === 10 ? 10 : scale === 5 ? 5 : scale === 2 ? 2 : 1;
   timeScale = next;
   if (shareConnected) shared.timeScale = next;
 }
@@ -8637,6 +8818,7 @@ function applyLobbyReset() {
   examineRef = null;
   examineSnapshot = null;
   closeNameEditor();
+  deleteConfirmOpen = false;
   clearScoreboard();
   hpNumberStates.clear();
 
@@ -10141,7 +10323,7 @@ function drawHud() {
         ? shared.timeScale
         : timeScale;
     let tx = 18;
-    for (const scale of [1, 5, 10]) {
+    for (const scale of [1, 2, 5, 10]) {
       const label = `${scale}×`;
       textSize(s * 0.58);
       const tw = Math.max(28, textWidth(label) + 18);
@@ -10978,6 +11160,12 @@ function handleOttoPromptPress() {
 }
 
 function mousePressed() {
+  if (deleteConfirmOpen) {
+    if (noCamRightMouseDown) return false;
+    handleDeleteConfirmPress();
+    return false;
+  }
+
   if (nameEditorOpen) {
     if (noCamRightMouseDown) return false;
     handleNameEditorPress();
@@ -11194,6 +11382,10 @@ function mousePressed() {
 
   // While examining, the store button benches the Otto; any other click closes.
   if (examineClone) {
+    if (deleteOttoHit && hitRect(deleteOttoHit, mouseX, mouseY)) {
+      openDeleteConfirm();
+      return false;
+    }
     if (nameEditHit && hitRect(nameEditHit, mouseX, mouseY)) {
       renameExaminedOtto();
       return false;
@@ -11323,6 +11515,7 @@ function mousePressed() {
 }
 
 function mouseDragged() {
+  if (deleteConfirmOpen) return false;
   if (scoreboardPressBlocked) return false;
   if (nameEditorOpen) return false;
   if (devPinOpen) return false;
@@ -11393,6 +11586,7 @@ function mouseDragged() {
 
 function mouseReleased() {
   scoreboardPressBlocked = false;
+  if (deleteConfirmOpen) return false;
   if (nameEditorOpen) return false;
   if (devPinOpen) return false;
   if (mainMenuOpen) {
@@ -11441,6 +11635,7 @@ function mouseReleased() {
 }
 
 function mouseWheel(event) {
+  if (deleteConfirmOpen) return false;
   if (nameEditorOpen) return false;
   if (devPinOpen) return false;
   if (mainMenuOpen) {
@@ -11490,6 +11685,11 @@ function mouseWheel(event) {
 }
 
 function keyPressed() {
+  if (deleteConfirmOpen) {
+    if (keyCode === ESCAPE) closeDeleteConfirm();
+    return false;
+  }
+
   if (nameEditorOpen) {
     handleNameEditorKey();
     return false;
@@ -11575,6 +11775,10 @@ function resetUiHits() {
   settingsLogHit = null;
   settingsDrag = null;
   dayLogToggleHit = null;
+  deleteOttoHit = null;
+  deleteConfirmYesHit = null;
+  deleteConfirmNoHit = null;
+  deleteConfirmCardHit = null;
   scoreboardHit = null;
   scoreboardHeaderHit = null;
   scoreboardPanelHit = null;

@@ -41,7 +41,7 @@ https://YOUR-USERNAME.github.io/YOUR-REPO-NAME/
 - Every day change plays a short shared day-transition overlay. Votes are held until the overlay finishes, so every phone sees the new day together.
 - Every quarter second the Otto picks the nearest thing inside its **Sight**: food it can eat, or another player's Otto. It then wanders, eats, flees or hunts. Its position is broadcast to the room, so each phone sees the other players' creatures in the same field.
 - The game joins the shared room (`a1-orbit`) automatically on the p5-phone Share server. The main menu shows how many phones are online and how many Ottos are stored.
-- **SETTINGS → DEV TOOLS** opens the tuning controls: simulation speed, daily food per colony, marker span, pause-all and lobby reset.
+- **SETTINGS → DEV TOOLS** opens the tuning controls: simulation speed (**1×, 2×, 5×, 10×**), daily food per colony, marker span, pause-all and lobby reset.
 
 The **centre marker** is a printed `ARUCO_MIP_36h12` marker with an ID from 0–9. Place it in the middle of the play area, point the camera so it is visible, and keep the phone reasonably steady while the field locks on. The marker-oriented square can extend well beyond it; use the dev **MARKER SPAN** slider to set how much the play area bleeds out.
 
@@ -51,7 +51,7 @@ The **centre marker** is a printed `ARUCO_MIP_36h12` marker with an ID from 0–
 | --- | --- | --- |
 | Attack | 10 | Damage in a fight. On contact the Otto with the higher Attack spends less energy. |
 | Speed | 2 | Field units per second. Wandering is slower than walking to food or a rival. |
-| Size | 1 | Scales the sprite, and counts as threat: a larger Otto is scarier to others. |
+| Size | 1 | Scales the sprite, increases food pickup range, and counts as threat: a larger Otto is scarier to others. |
 | Sight | 8 | Radius, in field units, in which food and other Ottos are noticed. |
 | Aggression | 10 | Compared with ten times the other Otto's Size. Below it the Otto flees; at or above it the Otto hunts. |
 | EnergyRequirement | 50 | Food units needed per day. Energy drains steadily, and a one-minute day burns the whole requirement. |
@@ -61,7 +61,7 @@ The default **SPEED** is 2 field units per second. Each point spent on speed add
 Decisions, in order, when the Otto looks around:
 
 1. If another Otto is in sight and `Aggression < its Size × 10`, **flee** from it.
-2. Otherwise, if it is hungry and food is in sight, **walk to the food and eat** (+10 energy, capped at `EnergyRequirement`).
+2. Otherwise, if it is hungry and food is in sight, **walk to the food and eat** (+10 energy, capped at twice the daily requirement for reproduction). Food pickup range is **1.3 field units × Size**. A full-energy Otto ignores food unless it is damaged and needs the heal.
 3. Otherwise, if another Otto is in sight, **hunt** it. On contact both lose energy; a hungry Otto takes bigger risks because it is not distracted by food.
 4. Otherwise **wander** slowly near the marker.
 
@@ -77,7 +77,7 @@ Fire attacks apply a burn for **10% of the hit damage per simulation second for 
 
 ## Otto names and the founder
 
-The first Otto in a colony is its **FOUNDER**. At creation it gets a generated colony-themed name, a **FOUNDER** tag, and can be renamed with **EDIT** on the creation screen or the name row of its stat card. Renaming uses an in-game keyboard, so the native phone keyboard and its fullscreen interruption are avoided. The **RANDOMIZE** button rerolls its name, stats, sprite and colour within the allowed values, including stat reductions.
+The first Otto in a colony is its **FOUNDER**. At creation it gets a generated colony-themed name, a **FOUNDER** tag, and can be renamed with **EDIT** on the creation screen or the name row of its stat card. Renaming uses an in-game keyboard, so the native phone keyboard and its fullscreen interruption are avoided. The stat card also has **DELETE**, which asks for confirmation and warns that deleting an Otto is permanent. The **RANDOMIZE** button rerolls its name, stats, sprite and colour within the allowed values, including stat reductions.
 
 The founder's name, stats, sprite and colour are saved locally. If the page is restarted, the creation screen defaults back to that founder instead of starting from scratch.
 
