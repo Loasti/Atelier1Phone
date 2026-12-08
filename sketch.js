@@ -200,6 +200,8 @@ let scorePopupsPrimed = false;
 let localScoreEvents = {};
 let noCamZoomInHit = null;
 let noCamZoomOutHit = null;
+let boardSizeSliderHit = null;
+let boardSizeSliderDrag = false;
 let noCamRotateLeftHit = null;
 let noCamRotateRightHit = null;
 
@@ -443,6 +445,8 @@ const CAMERA_MODE_KEY = 'otto-camera-mode-v1';
 const FIELD_ID_KEY = 'otto-field-id-v1';
 const CAMERA_SCALE_KEY = 'otto-camera-scale-v1';
 const NO_CAM_TILT = 0.58;
+const NO_CAM_ZOOM_MIN = 0.35;
+const NO_CAM_ZOOM_MAX = 3;
 const NO_CAM_BG = [4, 10, 16];
 
 async function setup() {
@@ -1118,6 +1122,7 @@ function resetTracking() {
   foodPlusHit = null;
   fieldSliderHit = null;
   fieldSliderDrag = false;
+  boardSizeSliderDrag = false;
   pauseAllHit = null;
   resetLobbyHit = null;
   resetLobbyArmedUntil = 0;
@@ -5375,6 +5380,7 @@ function openFieldPicker(purpose = null) {
   dayLogDrag = null;
   panel.drag = null;
   fieldSliderDrag = false;
+  boardSizeSliderDrag = false;
   noCamTouchGesture = null;
 }
 
@@ -8672,6 +8678,18 @@ function setTimeScale(scale) {
   if (shareConnected) shared.timeScale = next;
 }
 
+function setBoardFieldSizeFromSlider(sx) {
+  if (!cameraOff || !boardSizeSliderHit) return;
+  const t = constrain(
+    (sx - boardSizeSliderHit.trackX) / boardSizeSliderHit.trackW,
+    0,
+    1
+  );
+  noCamView.zoom =
+    NO_CAM_ZOOM_MIN + t * (NO_CAM_ZOOM_MAX - NO_CAM_ZOOM_MIN);
+  applyNoCamFieldTransform();
+}
+
 function forcedPauseActive() {
   if (shareConnected) {
     const p = activeFieldState().pause;
@@ -8798,6 +8816,7 @@ function applyLobbyReset() {
   placementRevealUntil = 0;
   resetLobbyArmedUntil = 0;
   fieldSliderDrag = false;
+  boardSizeSliderDrag = false;
 
   mainMenuOpen = true;
   settingsOpen = false;
@@ -9184,6 +9203,7 @@ function openNameEditor(mode, value, title, required) {
   dayLogDrag = null;
   panel.drag = null;
   fieldSliderDrag = false;
+  boardSizeSliderDrag = false;
   noCamTouchGesture = null;
 }
 
@@ -10295,6 +10315,8 @@ function drawHud() {
   cameraToggleHit = null;
   cameraStartHit = null;
   speedHits = [];
+  boardSizeSliderHit = null;
+  boardSizeSliderDrag = false;
   devHit = null;
   spawnHit = null;
   storageHit = null;
@@ -10434,6 +10456,46 @@ function drawHud() {
     rect(trackX, trackY - 2, trackW * t, 4, 2);
     fill(255, 200, 110, 230);
     circle(trackX + trackW * t, trackY, 12);
+
+    // Board-view field size. Only meaningful without the AR camera; the slider
+    // adjusts the same zoom that pinching/wheeling normally controls.
+    if (cameraOff) {
+      y += chipH + 8;
+      textAlign(LEFT, CENTER);
+      textSize(s * 0.55);
+      fill(170, 215, 235, 190);
+      const sizeLabel = `BOARD FIELD ${Math.round(noCamView.zoom * 100)}%`;
+      text(sizeLabel, 18, y + chipH / 2);
+      const sizeLabelW = textWidth(sizeLabel);
+      const sizeTrackX = 18 + sizeLabelW + 12;
+      const sizeTrackW = Math.max(
+        80,
+        Math.min(200, width - sizeTrackX - 20)
+      );
+      const sizeTrackY = y + chipH / 2;
+      boardSizeSliderHit = {
+        x: sizeTrackX - 8,
+        y,
+        w: sizeTrackW + 16,
+        h: chipH,
+        trackX: sizeTrackX,
+        trackW: sizeTrackW,
+      };
+
+      noStroke();
+      fill(255, 255, 255, 28);
+      rect(sizeTrackX, sizeTrackY - 2, sizeTrackW, 4, 2);
+      const zt = constrain(
+        (noCamView.zoom - NO_CAM_ZOOM_MIN) /
+          (NO_CAM_ZOOM_MAX - NO_CAM_ZOOM_MIN),
+        0,
+        1
+      );
+      fill(255, 200, 110, 190);
+      rect(sizeTrackX, sizeTrackY - 2, sizeTrackW * zt, 4, 2);
+      fill(255, 200, 110, 230);
+      circle(sizeTrackX + sizeTrackW * zt, sizeTrackY, 12);
+    }
 
     // Pause-all and lobby-reset buttons.
     y += chipH + 8;
@@ -11449,6 +11511,12 @@ function mousePressed() {
       return false;
     }
 
+    if (hitRect(boardSizeSliderHit, mouseX, mouseY)) {
+      boardSizeSliderDrag = true;
+      setBoardFieldSizeFromSlider(mouseX);
+      return false;
+    }
+
     if (hitRect(pauseAllHit, mouseX, mouseY)) {
       toggleForcePauseAll();
       return false;
@@ -11574,6 +11642,10 @@ function mouseDragged() {
     setArucoFieldSpanFromSlider(mouseX);
     return false;
   }
+  if (devMode && boardSizeSliderDrag) {
+    setBoardFieldSizeFromSlider(mouseX);
+    return false;
+  }
   if (panel.open && panel.drag) setStatFromX(panel.drag, mouseX);
 
   if (noCamGesturesAllowed()) {
@@ -11631,6 +11703,7 @@ function mouseReleased() {
 
   panel.drag = null;
   fieldSliderDrag = false;
+  boardSizeSliderDrag = false;
   return false;
 }
 
@@ -11756,10 +11829,13 @@ function resetUiHits() {
   yesHit = null;
   autoHit = null;
   speedHits = [];
+  boardSizeSliderHit = null;
+  boardSizeSliderDrag = false;
   foodMinusHit = null;
   foodPlusHit = null;
   fieldSliderHit = null;
   fieldSliderDrag = false;
+  boardSizeSliderDrag = false;
   pauseAllHit = null;
   resetLobbyHit = null;
   fieldPickerWheelHit = null;

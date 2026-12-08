@@ -41,7 +41,7 @@ https://YOUR-USERNAME.github.io/YOUR-REPO-NAME/
 - Every day change plays a short shared day-transition overlay. Votes are held until the overlay finishes, so every phone sees the new day together.
 - Every quarter second the Otto picks the nearest thing inside its **Sight**: food it can eat, or another player's Otto. It then wanders, eats, flees or hunts. Its position is broadcast to the room, so each phone sees the other players' creatures in the same field.
 - The game joins the shared room (`a1-orbit`) automatically on the p5-phone Share server. The main menu shows how many phones are online and how many Ottos are stored.
-- **SETTINGS → DEV TOOLS** opens the tuning controls: simulation speed (**1×, 2×, 5×, 10×**), daily food per colony, marker span, pause-all and lobby reset.
+- **SETTINGS → DEV TOOLS** opens the tuning controls: simulation speed (**1×, 2×, 5×, 10×**), daily food per colony, marker span, board-field size slider, pause-all and lobby reset. In board view, the **BOARD FIELD** slider changes the visible field size without AR.
 
 The **centre marker** is a printed `ARUCO_MIP_36h12` marker with an ID from 0–9. Place it in the middle of the play area, point the camera so it is visible, and keep the phone reasonably steady while the field locks on. The marker-oriented square can extend well beyond it; use the dev **MARKER SPAN** slider to set how much the play area bleeds out.
 
