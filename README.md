@@ -65,7 +65,7 @@ Decisions, in order, when the Otto looks around:
 3. Otherwise, if another Otto is in sight, **hunt** it. On contact both lose energy; a hungry Otto takes bigger risks because it is not distracted by food.
 4. Otherwise **wander** slowly near the marker.
 
-Food lives in the shared room, so every phone sees the same pieces. Any phone tops the supply back up to six, which keeps the demo alive if the host's phone sleeps. One Otto per phone, and every other phone's Otto is a potential rival.
+Food lives in the shared room, so every phone sees the same pieces. When a **START GAME** or **NEXT DAY** vote passes, the day's food is seeded for that field from the active colonies plus any players with an Otto queued for it. Food is laid out once per field-day rather than topped up continuously. One Otto per phone, and every other phone's Otto is a potential rival.
 
 Damage and healing appear as floating numbers just above each affected Otto's health bar. Hits and heals on the same Otto that land within **0.75 seconds** combine into one running total, so a direct hit and a burn tick stack together instead of flashing separately. Turn **COMPOUND NUMBERS** off to show every hit as its own number instead. Damage is red, healing is green with a **+** sign, and both drift upward and fade after the stack ends. Numbers also appear on other players' Ottos; remote damage is inferred from the health that phone broadcasts. Each number type can be switched off separately in **SETTINGS**.
 
@@ -100,7 +100,7 @@ The game opens on the main menu: **PLAY**, **SPECTATE**, **INFO** and **SETTINGS
 
 - **PLAY** resumes the field of your living Otto if you have one. If not, it opens the field wheel and then a bottom sheet to use a stored Otto or create a new one. With AR enabled, PLAY skips the field wheel and the ArUco marker chooses the field.
 - **SPECTATE** opens the field wheel and watches the chosen field. You can switch fields and pan/zoom/rotate the board, but cannot vote, place, store, examine, use dev tools, or read the day log. Your Ottos keep running.
-- The hamburger button in the top-left opens the main menu during play or spectate. The field keeps simulating behind the menu.
+- The hamburger button in the top-left opens the main menu during play or spectate, including while Ottos are queued. The field keeps simulating behind the menu.
 - **INFO** explains stats, mutations, and controls.
 - **SETTINGS** contains player name, damage-number and healing-number toggles, compounding, daily-log behaviour, AR camera, auto-skip, fullscreen and dev tools. The list scrolls when a device cannot fit every row.
 - **SETTINGS → DAMAGE NUMBERS** and **SETTINGS → HEALING NUMBERS** turn each floating-number type on or off separately. **SETTINGS → COMPOUND NUMBERS** chooses whether nearby hits merge into one total or appear as separate numbers. **SETTINGS → DAILY LOG** controls whether the log opens automatically at day end. These choices are remembered on that device.

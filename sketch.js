@@ -531,6 +531,7 @@ async function setup() {
       ottos: [],
       colorIndex: -1,
       autoSkip: false,
+      queued: {},
     },
   });
 
@@ -613,6 +614,9 @@ function shareReady() {
   if (typeof shared.foodSeedDay !== 'number') shared.foodSeedDay = 0;
   ensureFieldFoodSchema();
   if (window.me && !Array.isArray(me.ottos)) me.ottos = [];
+  if (window.me && (!me.queued || typeof me.queued !== 'object')) {
+    me.queued = {};
+  }
   if (!shared.pause || typeof shared.pause !== 'object') {
     shared.pause = { active: false, day: 0, votes: {} };
   }
@@ -980,6 +984,10 @@ function finishPauseVoteForField(p, fieldId) {
   } else {
     st.pause = { active: false, day: st.day, votes: {} };
   }
+
+  // Lay out the day's food as soon as the vote passes. This counts both
+  // active colonies and players whose Ottos are still queued for the field.
+  if (shareConnected && isDayLeader()) seedFoodForField(fieldId);
 
   const log = ensureFieldLogState(fieldId);
   log.dismissed = true;
@@ -3373,8 +3381,11 @@ function moveOtto(o, dt) {
     o.moving = true;
   }
 
-  if (o.mode === 'hunt') {
+  if (o.mode === 'hunt' || o.mode === 'flee') {
     fightIfTouching(o);
+  }
+
+  if (o.mode === 'hunt') {
     keepBesideFoe(o);
     updateChase(o, dt);
   }
@@ -3646,23 +3657,12 @@ function fightIfTouching(o) {
     }
   }
 
-  // Resolve to the standoff edge plus a small knockback. Both phones run the
-  // same comparison from the broadcast stats, so both back out to their side.
-  let nx = o.pos.x - foe.x;
-  let ny = o.pos.y - foe.y;
-  let n = Math.hypot(nx, ny);
-  if (n < 0.001) {
-    const a = Math.random() * Math.PI * 2;
-    nx = Math.cos(a);
-    ny = Math.sin(a);
-    n = 1;
-  }
-  const out = standoff + 0.3;
-  o.pos.x = foe.x + (nx / n) * out;
-  o.pos.y = foe.y + (ny / n) * out;
+  // Do not snap the attacker outward here. The old hard knockback read as a
+  // repeated backward jitter during combat; keepBesideFoe already maintains
+  // the standoff smoothly.
   o.pop = 1;
   o.wander = null;
-  o.chaseStartDist = Math.hypot(foe.x - o.pos.x, foe.y - o.pos.y);
+  o.chaseStartDist = d;
   o.chaseElapsed = 0;
 }
 
@@ -3759,6 +3759,18 @@ function fieldColonyCount(fieldId) {
       clients.add(r.client || r.id);
     }
   }
+  if (
+    window.shareClientId &&
+    queuedPlacements.some((q) => String(q.fieldId | 0) === key)
+  ) {
+    clients.add(window.shareClientId);
+  }
+  if (Array.isArray(guests)) {
+    for (const g of guests) {
+      if (!g || !g.id || !g.queued) continue;
+      if (numberOr(g.queued[key], 0) > 0) clients.add(g.id);
+    }
+  }
   return clients.size;
 }
 
@@ -3823,6 +3835,22 @@ function setFoodPerColony(value) {
   }
 }
 
+// Seed one field for the current day. Counts active colonies plus players who
+// have an Otto queued for this field, so enough food is laid out when the
+// START / NEXT DAY vote passes.
+function seedFoodForField(fieldId) {
+  ensureFieldFoodSchema();
+  const st = ensureFieldState(fieldId);
+  if (!st.started) return;
+  const key = String(fieldId | 0);
+  if (shared.foodSeeds[key] === st.day) return;
+  const colonies = Math.max(1, fieldColonyCount(fieldId));
+  const fresh = {};
+  seedFood(fresh, currentFoodPerColony() * colonies);
+  shared.food[key] = fresh;
+  shared.foodSeeds[key] = st.day;
+}
+
 // Food is reset once per day per active field. There is no continuous
 // timer-based topping up anymore.
 function updateFood(dt) {
@@ -3831,20 +3859,9 @@ function updateFood(dt) {
   // Only the day leader seeds, so multiple phones cannot overwrite the
   // room's food layout.
   if (!isDayLeader()) return;
-  ensureFieldFoodSchema();
 
   const fields = fieldIdsInPlay();
-  for (const fieldId of fields) {
-    const st = ensureFieldState(fieldId);
-    if (!st.started) continue;
-    const key = String(fieldId | 0);
-    if (shared.foodSeeds[key] === st.day) continue;
-    const colonies = Math.max(1, fieldColonyCount(fieldId));
-    const fresh = {};
-    seedFood(fresh, currentFoodPerColony() * colonies);
-    shared.food[key] = fresh;
-    shared.foodSeeds[key] = st.day;
-  }
+  for (const fieldId of fields) seedFoodForField(fieldId);
 }
 
 function seedFood(store, howMany) {
@@ -3994,6 +4011,12 @@ function syncMe() {
   }
   me.ottos = list;
   me.autoSkip = autoSkipDay;
+  const queuedByField = {};
+  for (const q of queuedPlacements) {
+    const key = String(q.fieldId | 0);
+    queuedByField[key] = (queuedByField[key] || 0) + 1;
+  }
+  me.queued = queuedByField;
 }
 
 function updateRemote(dt) {
@@ -6033,6 +6056,7 @@ function commitQueuedPlacement(fieldId) {
     manualFieldId = lastField;
     saveViewPreferences();
   }
+  syncMe();
 }
 
 function cancelQueuedPlacement() {
@@ -6080,6 +6104,7 @@ function cancelQueuedPlacement() {
     placementMode = 'new';
   }
   pendingStoredId = null;
+  syncMe();
 }
 
 function startFromScratch() {
@@ -6754,6 +6779,7 @@ function attemptPlacementAtScreen(sx, sy) {
     placementQueued = true;
     placementActive = false;
     resetPlacementDrag();
+    syncMe();
     return true;
   }
 
@@ -8852,7 +8878,6 @@ function hamburgerVisible() {
     !allocationActive &&
     !storageOpen &&
     !placementActive &&
-    !placementQueued &&
     !ottoPromptOpen &&
     (spectateMode || !dayLogVisible())
   );
