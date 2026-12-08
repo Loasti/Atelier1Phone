@@ -34,9 +34,12 @@ const OTTO_COLLISION_SPACING = 0.9; // gentler per-frame spacing so food can be 
 const EAT_RADIUS = 1.3; // field units per point of Size
 const CONTACT_RADIUS = 1.9;
 const FIGHT_STANDOFF = 0.85; // fraction of combined sprite half-widths
+const ATTACK_REACH_SLOP = 0.5; // tolerance for interpolated remote positions
+const HEAL_SEEK_FRACTION = 0.25; // only travel to food for healing at or below this HP
 const FLEE_RANGE = 12;
 const FLEE_MIN_TIME = 2.5; // seconds of committed fleeing
 const FLEE_SAFE_MULT = 1.5; // threat must be this many sight radii away
+const CHASE_NO_DAMAGE_TIMEOUT = 4; // stop chasing if contact lands no damage
 const FRIEND_SPACE = 0.8; // personal-space radius per combined half-width
 const FRIEND_STEER = 0.9; // how strongly friends bend the path
 
@@ -60,8 +63,8 @@ const BIRTH_REVEAL_MS = 5500; // show newborns before the pause can skip
 const ENERGY_PER_SIZE = 50;
 const ENERGY_STORE_MULT = 2; // two days of food starts a child at day's end
 const MAX_OTTOS = 12;
-const MUTATE = 0.5; // child stat spread, ±50%
-const MUTATE_SIZE = 0.5; // every stat uses the same ±50% range
+const MUTATE = 0.25; // child stat spread, ±25%
+const MUTATE_SIZE = 0.25; // every stat uses the same ±25% range
 
 // Extend this table for future mutations. `chance` is the base chance for a
 // newborn; `parentChance` replaces it when a parent already has that mutation.
@@ -1434,8 +1437,13 @@ function createOtto(stats, x, y, maxHp = MAX_HP, assetIndex = null) {
     threatX: null,
     threatY: null,
     threatAt: 0,
+    lastHitBy: null,
+    lastHitAt: 0,
     chaseStartDist: 0,
     chaseElapsed: 0,
+    chaseLastTargetHp: null,
+    chaseNoDamageSince: null,
+    chaseLastHitToken: null,
     chaseIgnoreId: null,
     chaseIgnoreUntil: 0,
     dead: false,
@@ -1513,6 +1521,12 @@ function mutateStats(parent) {
     out[key] = constrain(v, def.min, def.max);
   }
   return out;
+}
+
+function mutateMaxHp(parentMaxHp) {
+  const factor = 1 + (Math.random() * 2 - 1) * MUTATE;
+  const value = Math.round((numberOr(parentMaxHp, MAX_HP) * factor) / 5) * 5;
+  return Math.max(50, value);
 }
 
 // ------------------------------------------------------------- daily log
@@ -2989,12 +3003,14 @@ function reproduce(parent) {
   if (parent.energy < need * ENERGY_STORE_MULT) return;
 
   const stats = mutateStats(parent.stats);
+  const childMaxHp = mutateMaxHp(parent.maxHp || MAX_HP);
   const a = Math.random() * Math.PI * 2;
   const d = 1.1 + Math.random() * 0.7;
   const child = createOtto(
     stats,
     parent.pos.x + Math.cos(a) * d,
-    parent.pos.y + Math.sin(a) * d
+    parent.pos.y + Math.sin(a) * d,
+    childMaxHp
   );
   child.name = randomOttoName(child.id);
   child.founder = false;
@@ -3067,6 +3083,38 @@ function separateOttos(rounds = 6, spacing = OTTO_SPACING) {
   }
 }
 
+function corneredInField(o) {
+  const margin = Math.max(2.2, FIELD_HALF * 0.14);
+  return (
+    Math.abs(o.pos.x) > FIELD_HALF - margin ||
+    Math.abs(o.pos.y) > FIELD_HALF - margin
+  );
+}
+
+function shouldStopFleeingAndFight(o, threat, distance) {
+  if (!threat) return false;
+  const maxHp = o.maxHp || MAX_HP;
+  if (o.hp <= maxHp * HEAL_SEEK_FRACTION) return false;
+  const reach =
+    fightStandoff(o.stats.size, threat.size) + ATTACK_REACH_SLOP;
+  if (distance <= reach) return true;
+  return corneredInField(o) && distance <= o.stats.sight * 0.8;
+}
+
+function startRetaliation(o, threat, distance) {
+  o.mode = 'hunt';
+  o.fleeThreat = null;
+  o.fleeUntil = 0;
+  o.chaseIgnoreId = null;
+  o.chaseIgnoreUntil = 0;
+  o.chaseStartDist = distance;
+  o.chaseElapsed = 0;
+  o.chaseLastTargetHp = threat.hp;
+  o.chaseNoDamageSince = null;
+  o.chaseLastHitToken = null;
+  o.target = { x: threat.x, y: threat.y, foe: threat };
+}
+
 function chooseIntent(o) {
   const st = o.stats;
   const need = energyRequirementFor(st.size);
@@ -3124,6 +3172,14 @@ function chooseIntent(o) {
           : Math.hypot(o.threatX - o.pos.x, o.threatY - o.pos.y);
       const stillClose = dThreat < st.sight * FLEE_SAFE_MULT;
 
+      if (
+        (simClock < o.fleeUntil || stillClose) &&
+        shouldStopFleeingAndFight(o, o.fleeThreat, dThreat)
+      ) {
+        startRetaliation(o, o.fleeThreat, dThreat);
+        return;
+      }
+
       if (simClock < o.fleeUntil || stillClose) {
         o.mode = 'flee';
         o.target = {
@@ -3177,10 +3233,15 @@ function chooseIntent(o) {
   // Aggression against the hunter's Size decides fight or flight.
   const scared = threat && st.aggression < threat.size * 10;
   const hungry = o.energy < need;
-  const needsHeal = o.hp < (o.maxHp || MAX_HP);
+  const needsHeal =
+    o.hp <= (o.maxHp || MAX_HP) * HEAL_SEEK_FRACTION;
   const wantsSurplus = o.energy < need * ENERGY_STORE_MULT;
 
   if (scared) {
+    if (shouldStopFleeingAndFight(o, threat, threatD)) {
+      startRetaliation(o, threat, threatD);
+      return;
+    }
     o.mode = 'flee';
     o.fleeThreat = threat;
     o.fleeUntil = simClock + FLEE_MIN_TIME;
@@ -3201,6 +3262,9 @@ function chooseIntent(o) {
     if (!o.target || !o.target.foe || o.target.foe.id !== enemy.id) {
       o.chaseStartDist = Math.hypot(enemy.x - o.pos.x, enemy.y - o.pos.y);
       o.chaseElapsed = 0;
+      o.chaseLastTargetHp = enemy.hp;
+      o.chaseNoDamageSince = null;
+      o.chaseLastHitToken = null;
     }
     o.mode = 'hunt';
     o.target = { x: enemy.x, y: enemy.y, foe: enemy };
@@ -3289,14 +3353,56 @@ function applyFriendlySteering(o, ux, uy) {
   return { x: sx, y: sy };
 }
 
+function giveUpChase(o, foe) {
+  o.chaseIgnoreId = foe.id;
+  o.chaseIgnoreUntil = simClock + 5;
+  o.mode = 'wander';
+  o.target = null;
+  o.wander = null;
+  o.think = 0;
+  o.chaseElapsed = 0;
+  o.chaseLastTargetHp = null;
+  o.chaseNoDamageSince = null;
+  o.chaseLastHitToken = null;
+}
+
 function updateChase(o, dt) {
   const foe = o.target && o.target.foe;
   if (!foe || !remote.has(foe.id) || foe.hp <= 0) return;
 
+  const d = Math.hypot(foe.x - o.pos.x, foe.y - o.pos.y);
+  const inReach =
+    d <= fightStandoff(o.stats.size, foe.size) + ATTACK_REACH_SLOP;
+
+  // Reset the no-damage timer only when this Otto is the last hitter. Damage
+  // from another colony does not count as a successful hit for this chase.
+  const myCombatId = localCombatId(o);
+  const hitToken =
+    myCombatId && foe.lastHitId === myCombatId
+      ? `${foe.lastHitId}|${numberOr(foe.lastHitAt, 0)}`
+      : null;
+  if (hitToken && hitToken !== o.chaseLastHitToken) {
+    o.chaseLastHitToken = hitToken;
+    o.chaseNoDamageSince = inReach ? simClock : null;
+  }
+
+  if (inReach) {
+    if (o.chaseNoDamageSince == null) {
+      o.chaseNoDamageSince = simClock;
+    } else if (
+      simClock - o.chaseNoDamageSince >=
+      CHASE_NO_DAMAGE_TIMEOUT
+    ) {
+      giveUpChase(o, foe);
+      return;
+    }
+  } else {
+    o.chaseNoDamageSince = null;
+  }
+
   o.chaseElapsed += dt;
   if (o.chaseElapsed < 1.0) return;
 
-  const d = Math.hypot(foe.x - o.pos.x, foe.y - o.pos.y);
   const foeSpeed = numberOr(foe.speed, BASE_SPEED);
   const faster = foeSpeed > o.stats.speed * 1.05;
   const grown = d - o.chaseStartDist;
@@ -3304,13 +3410,7 @@ function updateChase(o, dt) {
   // A faster target that keeps pulling away is not worth chasing. A target
   // that has gained a lot of ground is abandoned even if it is slower.
   if ((faster && grown > 0.25) || grown > 0.8) {
-    o.chaseIgnoreId = foe.id;
-    o.chaseIgnoreUntil = simClock + 5;
-    o.mode = 'wander';
-    o.target = null;
-    o.wander = null;
-    o.think = 0;
-    o.chaseElapsed = 0;
+    giveUpChase(o, foe);
   }
 }
 
@@ -3381,11 +3481,8 @@ function moveOtto(o, dt) {
     o.moving = true;
   }
 
-  if (o.mode === 'hunt' || o.mode === 'flee') {
-    fightIfTouching(o);
-  }
-
   if (o.mode === 'hunt') {
+    fightIfTouching(o);
     keepBesideFoe(o);
     updateChase(o, dt);
   }
@@ -3396,7 +3493,9 @@ function ottoHalfWidth(size) {
 }
 
 function fightStandoff(aSize, bSize) {
-  return Math.max(1.4, FIGHT_STANDOFF * (ottoHalfWidth(aSize) + ottoHalfWidth(bSize)));
+  const bodyReach = FIGHT_STANDOFF * (ottoHalfWidth(aSize) + ottoHalfWidth(bSize));
+  const pickupReach = eatRadiusFor(aSize) + eatRadiusFor(bSize);
+  return Math.max(1.4, bodyReach, pickupReach);
 }
 
 // While hunting, hold the local Otto at the standoff edge so it fights beside
@@ -3436,8 +3535,8 @@ function markOttoDead(o) {
 }
 
 // Real remote Ottos are authoritative for their own HP. Each phone applies
-// incoming damage to its own Ottos from a nearby attacker that is targeting
-// them. Both hunters and fleeing Ottos can attack their current target. The
+// incoming damage to its own Ottos from a nearby attacker that is hunting
+// them. A fleeing target cannot retaliate until it turns to fight. The
 // victim's hurtUntil is a real-time encounter cooldown shared by all attackers,
 // so a 5x day cannot turn it into per-frame damage.
 function applyBurn(o, sourceId, attackDamage) {
@@ -3456,6 +3555,7 @@ function applyBurn(o, sourceId, attackDamage) {
     String(sourceId || '').split('#')[0] ||
     null;
   burn.name = (source && source.name) || '';
+  burn.combatId = sourceId || null;
   o.burns[sourceId] = burn;
   o.pop = 1;
   return fresh;
@@ -3471,7 +3571,12 @@ function updateBurns(o, dt) {
       o.hp = Math.max(0, o.hp - burn.damage);
       noteHpNumberLocal(o, before - o.hp, 'damage');
       if (burn.client) {
-        o.lastHitBy = { client: burn.client, name: burn.name || '' };
+        o.lastHitBy = {
+          client: burn.client,
+          name: burn.name || '',
+          id: burn.combatId || null,
+        };
+        o.lastHitAt = Date.now();
       }
       burn.ticks -= 1;
       burn.timer += burn.interval || 1;
@@ -3563,9 +3668,13 @@ function receiveIncomingAttack(o) {
   for (const r of remote.values()) {
     if (r.dev || r.hp <= 0 || r.targetId !== myId) continue;
     if ((r.fieldId | 0) !== (o.fieldId | 0)) continue;
-    if (r.mode !== 'hunt' && r.mode !== 'flee') continue;
-    const reach = fightStandoff(o.stats.size, r.size) + 0.05;
-    const d = Math.hypot(r.x - o.pos.x, r.y - o.pos.y);
+    // Only a hunting Otto deals contact damage. A fleeing target must turn and
+    // fight back before it can hurt the chaser.
+    if (r.mode !== 'hunt') continue;
+    const reach = fightStandoff(o.stats.size, r.size) + ATTACK_REACH_SLOP;
+    const ax = numberOr(r.tx, r.x);
+    const ay = numberOr(r.ty, r.y);
+    const d = Math.hypot(ax - o.pos.x, ay - o.pos.y);
     if (d <= reach) {
       burnSources.push(r);
       if (d < best) {
@@ -3581,7 +3690,9 @@ function receiveIncomingAttack(o) {
   o.lastHitBy = {
     client: attacker.client || String(attacker.id || '').split('#')[0] || null,
     name: attacker.name || '',
+    id: attacker.id || null,
   };
+  o.lastHitAt = Date.now();
   const hitDamage = Math.max(1, attacker.attack);
   const hpBeforeHit = o.hp;
   o.hp = Math.max(0, o.hp - hitDamage);
@@ -3622,7 +3733,7 @@ function fightIfTouching(o) {
 
   const standoff = fightStandoff(o.stats.size, foe.size);
   const d = Math.hypot(foe.x - o.pos.x, foe.y - o.pos.y);
-  if (d > standoff + 0.05) return;
+  if (d > standoff + ATTACK_REACH_SLOP) return;
 
   o.fightCd = FIGHT_COOLDOWN;
 
@@ -3636,6 +3747,10 @@ function fightIfTouching(o) {
     foe.hp = Math.max(0, foe.hp - Math.max(1, o.stats.attack));
     noteHpNumberLocal(o, oHpBefore - o.hp, 'damage');
     noteHpNumberRemote(foe, foeHpBefore - foe.hp, 'damage');
+    if (foe.hp < foeHpBefore) {
+      foe.lastHitId = localCombatId(o);
+      foe.lastHitAt = Date.now();
+    }
     if (foe.hp <= 0 && !foe.loggedDeath) {
       foe.loggedDeath = true;
       foe.deadTime = 0;
@@ -3677,11 +3792,11 @@ function eatNearby(o, store) {
   const maxEnergy = energyRequirementFor(o.stats.size) * ENERGY_STORE_MULT;
   const maxHp = o.maxHp || MAX_HP;
   const energyFull = o.energy >= maxEnergy - 0.001;
-  const healthFull = o.hp >= maxHp - 0.001;
+  const lowHp = o.hp <= maxHp * HEAL_SEEK_FRACTION;
 
-  // A full, healthy Otto ignores food completely. A full Otto may still eat
-  // when it is damaged and the food can heal it.
-  if (energyFull && healthFull) return;
+  // A full Otto only eats when it is low enough on HP for healing food to be
+  // worth seeking. If it is eating for energy, the normal heal still applies.
+  if (energyFull && !lowHp) return;
 
   const radius = eatRadiusFor(o.stats.size);
   for (const id in store) {
@@ -3690,7 +3805,7 @@ function eatNearby(o, store) {
     if (Math.hypot(f.x - o.pos.x, f.y - o.pos.y) > radius) continue;
 
     const needsEnergy = !energyFull;
-    const needsHeal = !healthFull;
+    const needsHeal = lowHp;
     if (!needsEnergy && !needsHeal) return;
 
     if (needsEnergy) {
@@ -3699,7 +3814,7 @@ function eatNearby(o, store) {
         o.energy + (Number(f.amount) || FOOD_AMOUNT)
       );
     }
-    if (needsHeal) healOtto(o);
+    if (o.hp < maxHp) healOtto(o);
     delete store[id];
     o.pop = 1;
     return;
@@ -4007,6 +4122,9 @@ function syncMe() {
       regenPulse: Math.round(regenPulseFor(o) * 100) / 100,
       targetId:
         o.target && o.target.foe ? o.target.foe.id : null,
+      lastHitId:
+        o.lastHitBy && o.lastHitBy.id ? o.lastHitBy.id : null,
+      lastHitAt: numberOr(o.lastHitAt, 0),
     });
   }
   me.ottos = list;
@@ -4070,6 +4188,8 @@ function updateRemote(dt) {
             burnFraction: 0,
             regenPulse: 0,
             targetId: null,
+            lastHitId: null,
+            lastHitAt: 0,
             credited: false,
             deadTime: 0,
             facing: 1,
@@ -4113,6 +4233,9 @@ function updateRemote(dt) {
         r.regenPulse = constrain(numberOr(data.regenPulse, 0), 0, 1);
         r.targetId =
           typeof data.targetId === 'string' ? data.targetId : null;
+        r.lastHitId =
+          typeof data.lastHitId === 'string' ? data.lastHitId : null;
+        r.lastHitAt = numberOr(data.lastHitAt, 0);
 
         // The loser's phone broadcasts hp 0 for a short death linger. The
         // nearby living Otto on this phone is the victor and claims the food.

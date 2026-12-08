@@ -49,7 +49,7 @@ The **centre marker** is a printed `ARUCO_MIP_36h12` marker with an ID from 0–
 
 | Stat | Starting value | What it does |
 | --- | --- | --- |
-| Attack | 10 | Damage in a fight. On contact the Otto with the higher Attack spends less energy. |
+| Attack | 10 | Damage in a fight. Contact range scales with both Ottos' Size and mirrors the food-pickup range. |
 | Speed | 2 | Field units per second. Wandering is slower than walking to food or a rival. |
 | Size | 1 | Scales the sprite, increases food pickup range, and counts as threat: a larger Otto is scarier to others. |
 | Sight | 8 | Radius, in field units, in which food and other Ottos are noticed. |
@@ -60,9 +60,9 @@ The default **SPEED** is 2 field units per second. Each point spent on speed add
 
 Decisions, in order, when the Otto looks around:
 
-1. If another Otto is in sight and `Aggression < its Size × 10`, **flee** from it.
-2. Otherwise, if it is hungry and food is in sight, **walk to the food and eat** (+10 energy, capped at twice the daily requirement for reproduction). Food pickup range is **1.3 field units × Size**. A full-energy Otto ignores food unless it is damaged and needs the heal.
-3. Otherwise, if another Otto is in sight, **hunt** it. On contact both lose energy; a hungry Otto takes bigger risks because it is not distracted by food.
+1. If another Otto is in sight and `Aggression < its Size × 10`, **flee** from it. A fleeing Otto turns and fights back when it is cornered or the attacker is already within reach, unless its HP is 25% or lower.
+2. Otherwise, if it is hungry or at **25% HP or lower**, **walk to the food and eat** (+10 energy, capped at twice the daily requirement for reproduction). Food pickup range is **1.3 field units × Size**. Above 25% HP, a full-energy Otto ignores food instead of travelling to heal; if it eats for energy, the normal heal still applies.
+3. Otherwise, if another Otto is in sight, **hunt** it. Attack reach mirrors the Size-scaled food range and includes a small tolerance for remote position updates, so larger Ottos and fast-moving targets do not miss contact hits. A hunter gives up after **4 seconds** in contact range without landing a hit from that same Otto; damage from another colony does not reset the chase.
 4. Otherwise **wander** slowly near the marker.
 
 Food lives in the shared room, so every phone sees the same pieces. When a **START GAME** or **NEXT DAY** vote passes, the day's food is seeded for that field from the active colonies plus any players with an Otto queued for it. Food is laid out once per field-day rather than topped up continuously. One Otto per phone, and every other phone's Otto is a potential rival.
@@ -71,7 +71,7 @@ Damage and healing appear as floating numbers just above each affected Otto's he
 
 ## Mutations
 
-Newborn Ottos mutate every stat within **±50%** of the parent. Each newborn also has a **10% chance** to gain the **FIRE** mutation and a **10% chance** to gain **REGEN**; a child of a parent with either mutation has a **20% chance** for that mutation. Fire Ottos show the fire overlay on the field and a **FIRE** badge on their stat card. Regen Ottos show the **OttoRegen.gif** sparkle overlay and a **REGEN** badge.
+Newborn Ottos mutate every stat—including **HP**—within **±25%** of the parent. Each newborn also has a **10% chance** to gain the **FIRE** mutation and a **10% chance** to gain **REGEN**; a child of a parent with either mutation has a **20% chance** for that mutation. Fire Ottos show the fire overlay on the field and a **FIRE** badge on their stat card. Regen Ottos show the **OttoRegen.gif** sparkle overlay and a **REGEN** badge.
 
 Fire attacks apply a burn for **10% of the hit damage per simulation second for 3 ticks**. A new hit from the same Fire Otto refreshes and updates that stack; different Fire Ottos add their own separate stacks. Burned Ottos pulse red and show a **×N** stack counter, burn icon and timer bar above the health bar. Regen Ottos heal **5% of their max HP per second** while their field is running, as the positive counterpart to burning, and flash green on each heal tick. Burns are cleared at the end of each day. Mutations persist in storage. In dev mode, the stat card also shows a **GIVE MUTATION** row for testing every mutation.
 
